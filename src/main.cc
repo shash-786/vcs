@@ -1,11 +1,13 @@
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <boost/program_options.hpp>
 #include "config/Config.h"
 #include "fs/FSManager.h"
-#include "repo/Repository.h"
+#include "core/repo/Repository.h"
 #include "commands/Add.h"
 #include "commands/Init.h"
+#include "commands/Rm.h"
 namespace po = boost::program_options;
 
 extern Result<std::string, errorcode> setup_git_dir(Repo::Repository& _r);
@@ -45,15 +47,21 @@ int main(int argc, char *argv[])
     pos_desc.add("subargs", -1); // All the rest are "subargs"
 
     po::variables_map vm;
+    std::vector<std::string> sub_args;
     try
     {
-        po::store(po::command_line_parser(argc, argv)
-                      .options(all_ops)
-                      .positional(pos_desc)
-                      .run(),
-                  vm);
-
+        // The flags (-r, -n, -f, ...) belong to the commands, not to this parser, so they must not
+        // be an error here: allow_unregistered keeps them in `parsed` for collect_unrecognized below
+        po::parsed_options parsed = po::command_line_parser(argc, argv)
+                                        .options(all_ops)
+                                        .positional(pos_desc)
+                                        .allow_unregistered()
+                                        .run();
+        po::store(parsed, vm);
         po::notify(vm);
+
+        // everything the user typed except --help: the command word, then its flags and arguments
+        sub_args = po::collect_unrecognized(parsed.options, po::include_positional);
     }
     catch (const po::error &e)
     {
@@ -84,12 +92,12 @@ int main(int argc, char *argv[])
 
     std::string command = vm["command"].as<std::string>();
 
-    std::vector<std::string> sub_args;
-    if (vm.count("subargs")) {
-        sub_args = vm["subargs"].as<std::vector<std::string>>();
-    }
+    // `sub_args` still starts with the command word: what comes after it goes to the command untouched
+    auto word = std::find(sub_args.begin(), sub_args.end(), command);
+    if (word != sub_args.end())
+        sub_args.erase(word);
 
-    auto _r = Repo::Repository::getInstance() ;
+    auto& _r = Repo::Repository::getInstance() ;
     FS::FSManager _f ;
 
     std::string prefix = "" ;
@@ -106,9 +114,8 @@ int main(int argc, char *argv[])
 
     if (command == "add") {
         c = std::make_unique<Command::Add>(_f, _r, setup.value()) ;
-
     } else if (command == "rm") {
-        // RM COMMAND CALL 
+        c = std::make_unique<Command::Rm>(_f, _r, setup.value()) ;
     } else if (command == "commit") {
         // COMMIT COMMAND CALL 
     } else if (command == "log") {

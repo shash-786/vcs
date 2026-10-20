@@ -8,7 +8,7 @@
 #include <limits.h>
 #include "common/result.h"
 #include "common/errors.h"
-#include "repo/Repository.h"
+#include "core/repo/Repository.h"
 
 bool validate_head(const char* head) {
     std::ifstream file(head) ;
@@ -85,54 +85,6 @@ bool is_git_dir(const char* suspect) {
     return 1 ;
 }
 
-Result<std::string, errorcode> setup_git_dir(Repo::Repository& _r) {
-    char buffer[PATH_MAX] ;
-    char* path = getcwd(buffer, PATH_MAX) ;
-
-    if (!path) {
-        std::cerr << "Error in retrieving current directory" << '\n';
-        return errorcode::InternalError ;
-    }
-
-    int start = strlen(path) ;
-    int len = strlen(path) ;
-
-    if (len + 2 >= PATH_MAX) {
-        std::cerr << "Path Too big" ;
-        return errorcode::InternalError ;
-    }
-
-    // /home/shash/project/src
-    //            s          ^len 
-    while (!is_git_dir(".") && start > 0) {
-        chdir("..") ;
-        while (start > 0 && path[--start] != '/') ;
-    }
-
-    if (start == len) {
-        return std::string() ;
-    }
-
-    if (start == 0) {
-        std::cerr << "cannot run operation in root directory\n" ;
-        return errorcode::NotAllowed ;
-    }
-    
-    start++ ;
-    path[len] = '/' ;
-    path[++len] = '\0' ;
-
-    
-    if (strncmp(path + start, ".git/", 5) == 0) {
-        std::cerr << "this operation must be run in a work tree\n" ;
-        return errorcode::NotAllowed ;
-    }
-
-    std::string GIT_ROOT(buffer, start);
-    _r.setRoot(std::filesystem::path(GIT_ROOT)) ;
-    return std::string(buffer + start) ;
-}
-
 Result<std::string, errorcode> setup_git_dir(Repo::Repository& _r)
 {
     std::error_code ec;
@@ -173,10 +125,19 @@ Result<std::string, errorcode> setup_git_dir(Repo::Repository& _r)
     }
 
     std::string prefix = std::filesystem::relative(rwd, cwd).string();
+
+    // Like git: work from the top of the work tree. `prefix` is only used to turn the paths
+    // the user typed (relative to where they ran us from) into repo-root-relative ones.
+    _r.setRoot(cwd) ;
+    std::filesystem::current_path(cwd, ec) ;
+    if (ec) {
+        std::cerr << "Error changing directory: " << ec.message() << '\n';
+        return errorcode::InternalError ;
+    }
+
     if (prefix.empty() || prefix == ".") {
         return std::string() ;
     }
 
-    _r.setRoot(cwd) ;
     return prefix + '/' ;
 }
