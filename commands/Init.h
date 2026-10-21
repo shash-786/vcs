@@ -8,7 +8,7 @@ namespace Command
     {
     public:
         int execute (std::vector<std::string>& args) override ;
-        Init(FS::FSManager& manager_, Repo::Repository repo_) : manager(manager_), repo(repo_) {}
+        Init(FS::FSManager& manager_, Repo::Repository& repo_) : manager(manager_), repo(repo_) {}
         
     private:
         FS::FSManager& manager ;

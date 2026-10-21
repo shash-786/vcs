@@ -3,12 +3,13 @@
 
 int Command::Init::execute(std::vector<std::string> &args)
 {
+    repo.setRoot(std::filesystem::current_path()) ;
+
     if (manager.isPresent(repo.getGitPath())) {
         std::cerr << ".git directory already exists\n";
         return 1;
     }
 
-    repo.setRoot(std::filesystem::current_path()) ;
     manager.createDirectory(repo.getRoot(), ".git") ;
     manager.createDirectory(repo.getGitPath(), "objects") ;
     manager.createDirectories(repo.getGitPath() / "refs" / "heads");    

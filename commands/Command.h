@@ -11,5 +11,6 @@ namespace Command
     {
         public:
         virtual int execute (std::vector<std::string>& args) = 0;
+        virtual ~Command() = default ;
     } ;
 }

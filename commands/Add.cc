@@ -1,5 +1,7 @@
 #include "Add.h"
+#include "Pathspec.h"
 #include <algorithm>
+#include <cerrno>
 #include <fstream>
 #include <iostream>
 #include <dirent.h>
@@ -8,127 +10,90 @@
 #include <sys/stat.h>
 
 bool Command::Add::match (const std::string& to_match, const std::string& with, std::vector<bool>& seen, int i) {
-    // Case where arg is '.' so arg will be ''
-    if (!to_match.size())
-        return seen[i] = true ;
-    
-    if (with.compare(0, to_match.size(), to_match)) {
-        // meaning `with` is not matching upto arg
-        // case could be `arg` = 'README' with = 'EMDAER'
-        // or `arg` = 'src/main.cc' `with` = 'src/main.py'
-        // or `arg` = '*.cc' with = 'main.cc'
-        if (fnmatch(to_match.c_str(), with.c_str(), 0) == 0) {
-            return seen[i] = true ;
-        } else {
-            return false ;
-        }
-    }
-
-    /*
-    This would cover both the cases where the 
-    2 suspects are exactly equal and the one case
-    where arg = 'src' and the with = 'src/main.cc'
-
-    So recursive and equal are being matched here
-    
-    but wait this would also return true
-    for `arg` = 'src' and with = 'src_backup'
-    */
-    if (to_match.size() == with.size())
-        return seen[i] = true ;
-    // if `arg` = 'src/' or if `arg` = 'src and with = 'src/main.cc'
-    if (to_match.back() == '/' || with[to_match.size()] == '/') 
-        return seen[i] = true ;
-    return false ;
+    // The rules themselves (exact, directory prefix, glob) live in Pathspec::match, `rm` shares them
+    if (Pathspec::match(to_match, with) == Pathspec::Match::None)
+        return false ;
+    return seen[i] = true ;
 }
 
-void Command::Add::filter_work_tree_files(worktree& w, std::span<const std::string> args) 
+int Command::Add::filter_work_tree_files(worktree& w, std::span<const std::string> args, std::span<const std::string> originals)
 {
-    int n = args.size() ;
-    std::vector<bool> seen(n, 0) ;
+    std::vector<bool> seen(args.size(), false) ;
 
-    int dst = 0 ;
-
+    size_t dst = 0 ;
     for (size_t src = 0; src < w.files.size(); src++) {
+        bool keep = false ;
         for (size_t i = 0; i < args.size(); i++) {
-            if (match(args[i], w.files[src].name, seen, i)) {
-                std::cout << "matched " << args[i] << " with " << w.files[src].name << std::endl ;
-                w.files[dst++] = std::move(w.files[src]) ;
-            }
+            // no early break: every pathspec that matches this file has to get its `seen` flag
+            if (match(args[i], w.files[src].name, seen, i))
+                keep = true ;
         }
+        if (!keep)
+            continue ;
+
+        // never move an element onto itself: that leaves its name empty
+        if (dst != src)
+            w.files[dst] = std::move(w.files[src]) ;
+        ++dst ;
     }
     w.files.resize(dst) ;
 
     for (size_t i = 0; i < args.size(); i++) {
         if (!seen[i]) {
-            fprintf(stderr, "%s did not match any pathspec", args[i].c_str()) ;
-            exit(1) ;
+            std::cerr << "fatal: pathspec '" << originals[i] << "' did not match any files" << std::endl ;
+            return 128 ;
         }
     }
+    return 0 ;
 }
 
-bool Command::Add::excluded (const std::string& suspect, worktree& w) {
+bool Command::Add::excluded (const std::string& suspect, worktree& w, bool is_dir) {
     /*
     we are checking for every dir entry whether it matches any of the ignore rules
     we use primarily the function fnmatch for matching the patterns
+
+    The rules were prepared when they were read (push_excludes_from): the '!' and the
+    leading / trailing '/' are already cut off and remembered as flags
     */
-    // TODO: make this function match the rule 'src/' with src
-    // currently it doesn't do that
     for (int i = w.dr->nr - 1; i >= 0; i--) {
         const directory_ignore_ruleset::entry& entry = w.dr->rules[i] ;
-        const std::string& pattern = entry.rule ;
         const std::string& base = entry.base ;
-        int it = 0 ;
-        bool to_exclude = true ;
 
-        // If a rule starts with '!'
-        // That means it is **TO BE INCLUDED**
-        if (pattern[0] == '!') {
-            to_exclude = false ;
-            ++it ;
-        }
+        // a rule like 'build/' only ever matches a directory
+        if (entry.dir_only && !is_dir)
+            continue ;
 
-        auto pos = pattern.find('/', it) ;
-        if (pos == std::string::npos) {
+        bool matched = false ;
+        if (!entry.anchored) {
             // The exclude rule does not contain any '/'
-            // this means it is a simple rule either regex based or name based
-            pos = suspect.rfind('/') ;
+            // this means it is a simple rule either regex based or name based:
+            // it is matched against the name alone, at whatever level
+            size_t pos = suspect.rfind('/') ;
             const char* ptr = pos == std::string::npos ? suspect.c_str() : suspect.c_str() + pos + 1 ;
-            if (fnmatch(pattern.c_str() + it, ptr, 0) == 0) {
-                return to_exclude ;
-            }
-
+            matched = fnmatch(entry.rule.c_str(), ptr, 0) == 0 ;
         } else {
-
-            if (pattern[it] == '/') {
-                ++it ;
-            }
+            // the rule belongs to the directory of its .gitignore (`base`, "src/" for src/.gitignore)
             // case where suspect = 'a'
             // and we are reading rules of src/ directory so base will be 'src/' rule could be '/api'
             if (suspect.size() < base.size())
                 continue ;
 
-            // case where suspect = 'api/main.cc'
-            // and our rule is base = 'src/' rule = 'main.cc'
-            // this will check whether position 3 in suspect is '/'
-            if (base.size() && suspect[base.size() - 1] != '/')
-                continue ;
-            
             // this will match the suspect = 'api/' and base = 'src/'
-            if (suspect.compare(0, base.size(), base) != 0) 
+            if (suspect.compare(0, base.size(), base) != 0)
                 continue ;
-            
+
             // finally do a match of the pattern
             // let's say pattern is '*.cc' and base is 'src/'
             // suspect is 'src/main.cc' we will compare
             // fnmatch('*.cc' , "main.cc", FNM_PATHNAME)
             // FNM_PATHNAME --> this flag is short for not greedy
             // without it '*.txt' will match both 'f.txt' and 'a/h.txt'
-            // "*.cpp"	"src/main.cpp"	FNM_NOMATCH 
-            if (fnmatch(pattern.c_str() + it, suspect.c_str() + base.size(), FNM_PATHNAME) == 0) {
-                return to_exclude ;
-            }
+            matched = fnmatch(entry.rule.c_str(), suspect.c_str() + base.size(), FNM_PATHNAME) == 0 ;
         }
+
+        // the last rule that matches wins, and a '!' rule says "include"
+        if (matched)
+            return !entry.negate ;
     }
     return false ;
 }
@@ -151,16 +116,6 @@ int Command::Add::_read_work_tree_recursive(worktree& w, const std::string& path
         while ((d = readdir(dir)) != nullptr) {
 
             auto type = d->d_type ;
-            // Sometimes the d_type field can be DT_UNKNOWN, especially on certain filesystems.
-            // Check using the lstat sys call to get the conecrete type
-            if (type == DT_UNKNOWN) {
-                struct stat st ;
-                if (lstat(fullname.c_str(), &st) == 0) {
-                    if (S_ISDIR(st.st_mode)) type = DT_DIR ;
-                    else if (S_ISREG(st.st_mode)) type = DT_REG ;
-                    else if (S_ISLNK(st.st_mode)) type = DT_LNK ;
-                }
-            }
             
             // Check whether the current entry is "." or ".." or ".git" if yes then skip it
             if (d->d_name[0] == '.' && (d->d_name[1] == '\0' || (d->d_name[1] == '.' && d->d_name[2] == '\0') || strcmp(d->d_name, ".git") == 0) ) {
@@ -177,7 +132,20 @@ int Command::Add::_read_work_tree_recursive(worktree& w, const std::string& path
             fullname.append(d->d_name) ;
             int de_name_len = strlen(d->d_name) ;
 
-            if (excluded(fullname, w))
+            // Sometimes the d_type field can be DT_UNKNOWN, especially on certain filesystems.
+            // Check using the lstat sys call to get the conecrete type of THIS entry (`fullname`
+            // is relative to the root of the work tree, which is where we are running)
+            if (type == DT_UNKNOWN) {
+                struct stat st ;
+                if (lstat(fullname.c_str(), &st) == 0) {
+                    if (S_ISDIR(st.st_mode)) type = DT_DIR ;
+                    else if (S_ISREG(st.st_mode)) type = DT_REG ;
+                    else if (S_ISLNK(st.st_mode)) type = DT_LNK ;
+                }
+            }
+
+            // with -f the ignored files are not skipped
+            if (!force && excluded(fullname, w, type == DT_DIR))
                 continue ; 
 
             switch (type)
@@ -201,7 +169,7 @@ int Command::Add::_read_work_tree_recursive(worktree& w, const std::string& path
                 contents++ ;
                 break ; 
             default:
-                fprintf(stderr, "only regular files allowed skipping %s", d->d_name) ;
+                fprintf(stderr, "only regular files allowed skipping %s\n", d->d_name) ;
                 continue ;
             }
             dir_add_entry(w, fullname, de_name_len) ;
@@ -211,8 +179,11 @@ int Command::Add::_read_work_tree_recursive(worktree& w, const std::string& path
         // rules of src/ because we don't want them to affect the parent directory or any
         // other directory in parent
         pop_excludes(w, excludes) ;
+        closedir(dir) ;
+    } else if (errno != ENOENT) {
+        // a directory that does not exist is simply nothing to crawl (the pathspec check reports it)
+        std::cerr << "warning: could not open directory '" << path << "': " << strerror(errno) << std::endl ;
     }
-    closedir(dir) ;
     return contents ;
 }
 
@@ -238,23 +209,54 @@ int Command::Add::push_excludes_from(worktree& w, const std::filesystem::path& w
         return 0 ;
     }
 
+    // Where this .gitignore lives, always spelled "" or "dir/sub/". The prefix walk in
+    // read_work_tree used to say "src" and the crawl "src/", and `excluded` skipped the first kind
+    std::string base = wd.string() ;
+    if (!base.empty() && base.back() != '/')
+        base.push_back('/') ;
+
     std::string line = "" ;
     int count = 0 ;
 
     while (std::getline(file, line)) {
+        // CRLF files, and trailing spaces (which git ignores unless they are escaped with '\')
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back() ;
+        while (!line.empty() && line.back() == ' ' && (line.size() < 2 || line[line.size() - 2] != '\\'))
+            line.pop_back() ;
+
         if (line.empty() || line[0] == '#') {
-            continue ; 
+            continue ;
         }
-        ++count ;
+
         directory_ignore_ruleset::entry e ;
-        
-        // No std::move on wd.string(): it's a temporary (rvalue) and is already moved automatically.  
-        e.base = wd.string() ;
+        e.base = base ;
+
+        // If a rule starts with '!'
+        // That means it is **TO BE INCLUDED**
+        if (line[0] == '!') {
+            e.negate = true ;
+            line.erase(0, 1) ;
+        }
+        // A rule ending in '/' only matches directories
+        if (!line.empty() && line.back() == '/') {
+            e.dir_only = true ;
+            line.pop_back() ;
+        }
+        // A '/' in the beginning or the middle ties the rule to the directory of this .gitignore,
+        // without one it applies at any level below it
+        e.anchored = line.find('/') != std::string::npos ;
+        if (!line.empty() && line[0] == '/')
+            line.erase(0, 1) ;
+        if (line.empty())
+            continue ;
+
         // Use std::move on line: it's a variable (lvalue) we can steal from to avoid a copy.
         e.rule = std::move(line) ;
         w.dr->rules.push_back(std::move(e)) ;
+        ++count ;
     }
-    
+
     file.close() ;
     w.dr->nr += count ;
     return count ;
@@ -292,10 +294,20 @@ void Command::Add::read_work_tree(worktree& w, const std::string& path, const st
         // } while (pos != std::string::npos) ;
         
         push_excludes_from(w, cwd) ;
+
+        // "src/api/" itself is read by the crawl, so only its ancestors are pushed here:
+        // otherwise its rules would be in twice
+        size_t components = 0, pushed = 0 ;
+        for (std::filesystem::path component: iter) {
+            if (!component.empty())
+                components++ ;
+        }
         for (std::filesystem::path component: iter) {
             if (component.empty()) {
                 continue;
             }
+            if (++pushed == components)
+                break ;
             cwd = cwd / component ;
             push_excludes_from(w, cwd) ;
         }
@@ -308,9 +320,14 @@ void Command::Add::read_work_tree(worktree& w, const std::string& path, const st
 
 std::string Command::Add::find_common_root(std::span<const std::string> args) 
 {
+    if (args.empty())
+        return "" ;
+
     std::string first = args[0] ;
     size_t pos = 0 ;
-    if ((pos = first.rfind('/')) == std::string::npos) {
+    // The common directory stops at the first wildcard: 's*/main.cc' has no directory in common
+    // with anything, there is no directory called 's*' to crawl
+    if ((pos = first.rfind('/', first.find_first_of("*?["))) == std::string::npos) {
         return "" ;
     }
 
@@ -329,6 +346,8 @@ std::string Command::Add::find_common_root(std::span<const std::string> args)
 
             so OVERALL common prefix will be ""
             */
+            if (pos == 0)
+                return "" ;
             pos = first.rfind('/', pos - 1) ;
             if (pos == std::string::npos) 
                 return "" ;
@@ -337,7 +356,7 @@ std::string Command::Add::find_common_root(std::span<const std::string> args)
     return first.substr(0, pos + 1) ;
 }
 
-void Command::Add::get_and_filter_work_tree_files(worktree& w, const std::vector<std::string>& args)
+int Command::Add::get_and_filter_work_tree_files(worktree& w, const std::vector<std::string>& args, const std::vector<std::string>& originals)
 {
     std::string common_prefix = find_common_root(args) ;
     std::string base = "" ;
@@ -347,88 +366,89 @@ void Command::Add::get_and_filter_work_tree_files(worktree& w, const std::vector
     }
 
     read_work_tree(w, path, base) ;
-    filter_work_tree_files(w, args) ;
+    return filter_work_tree_files(w, args, originals) ;
 }
 
 std::string Command::Add::_resolve(std::string& path) {
-    std::string new_path = "" ;
-    int prefixLen = prefix.size() ;
-    int len = path.size() , i = 0 ;
-    // std::cout << "Prefix is " << prefix << " and len is " << prefixLen << std::endl ;
-
-    while (i < len) {
-        // to cover both case ./ and ../
-        if (path[i] != '.')
-            break ;
-
-        i++ ;
-
-        // '.' only 
-        if (i == len) {
-            break ;
-        }
-
-        // './' case
-        if (path[i] == '/') {
-            i++ ;
-            continue ;
-        }
-
-        // maybe .gitignore or .env?
-        if (path[i] != '.') {
-            break ;
-        }
-        
-        // '../' or '..' case
-        i++ ;
-        
-        // maybe ..s or ...t/
-        if (i != len && path[i] != '/') {
-            break ;
-        } else if (i == len) {
-            // '..' case 
-        } else {
-            // '../' case 
-            i++ ;
-        }
-
-        do {
-            /*
-                prefix = src/app/ 
-                prefixLen = 8 
-
-                first .. 
-                we will  reach position 4
-            */
-            if (!prefixLen) {
-                fprintf(stderr, "%s is not inside the repository", path.c_str()) ;
-                exit(1) ;
-            }
-            --prefixLen ;
-        } while (prefixLen && prefix[prefixLen - 1] != '/') ;
+    // Kept for the tests, the work is done by Pathspec::resolve
+    auto resolved = Pathspec::resolve(prefix, repo.getRoot().string(), path) ;
+    if (!resolved) {
+        std::cerr << "fatal: " << path << ": '" << path << "' is outside repository" << std::endl ;
+        exit(128) ;
     }
-
-    new_path.append(prefix, 0, prefixLen) ;
-    if (i < len)
-        new_path.append(path, i) ;
-    return new_path ;
+    return *resolved ;
 }
 
-void Command::Add::resolve_paths(std::vector<std::string>& paths)
+bool Command::Add::resolve_paths(std::vector<std::string>& paths)
 {
     for (size_t i = 0; i < paths.size(); i++) {
-        paths[i] = _resolve(paths[i]) ;
+        auto resolved = Pathspec::resolve(prefix, repo.getRoot().string(), paths[i]) ;
+        if (!resolved) {
+            std::cerr << "fatal: " << paths[i] << ": '" << paths[i] << "' is outside repository at '" << repo.getRoot().string() << "'" << std::endl ;
+            return false ;
+        }
+        paths[i] = *resolved ;
     }
+    return true ;
 }
 
 int Command::Add::execute(std::vector<std::string> &args) {
-    // TODO: Implement logic for flags
-    // -n to only show the the files which will be added
-    // -f to show ignored files
-    resolve_paths(args) ;
+    // Flags: -n / --dry-run only shows the files that would be added
+    //        -f / --force   does not skip the ignored files
+    // Anything else that starts with a '-' is an error, the rest are pathspecs
+    std::vector<std::string> pathspecs ;
+    bool options_done = false ;
+    dry_run = force = false ;
+    for (const std::string& a : args) {
+        if (!options_done && a == "--") {
+            options_done = true ;
+            continue ;
+        }
+        if (!options_done && a.size() > 1 && a[0] == '-') {
+            bool known = true ;
+            if (a[1] == '-') {
+                if (a == "--dry-run") dry_run = true ;
+                else if (a == "--force") force = true ;
+                else known = false ;
+            } else {
+                // short flags can be bundled: -nf
+                for (size_t k = 1; k < a.size() && known; k++) {
+                    if (a[k] == 'n') dry_run = true ;
+                    else if (a[k] == 'f') force = true ;
+                    else known = false ;
+                }
+            }
+            if (!known) {
+                std::cerr << "error: unknown option '" << a << "'" << std::endl ;
+                std::cerr << "usage: vcs add [-n | --dry-run] [-f | --force] [--] <pathspec>..." << std::endl ;
+                return 129 ;
+            }
+            continue ;
+        }
+        pathspecs.push_back(a) ;
+    }
+
+    if (pathspecs.empty()) {
+        std::cerr << "Nothing specified, nothing added." << std::endl ;
+        std::cerr << "hint: Maybe you wanted to say 'vcs add .'?" << std::endl ;
+        return 0 ;
+    }
+
+    // what the user typed, for the error messages
+    const std::vector<std::string> originals = pathspecs ;
+    if (!resolve_paths(pathspecs))
+        return 128 ;
+
     auto w = std::make_unique<worktree>() ;
     w->dr = std::make_unique<directory_ignore_ruleset>() ;
-    get_and_filter_work_tree_files(*w, args) ;
+    if (int rc = get_and_filter_work_tree_files(*w, pathspecs, originals))
+        return rc ;
+
+    if (dry_run) {
+        for (const worktree_entry& f : w->files)
+            std::cout << "add '" << f.name << "'" << std::endl ;
+        return 0 ;
+    }
 
     // TODO: Index file Logic
     return 0 ;

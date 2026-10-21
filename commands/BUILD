@@ -28,13 +28,37 @@ cc_library (
 )
 
 cc_library (
+    name = "pathspec",
+    hdrs = ["Pathspec.h"],
+    srcs = ["Pathspec.cc"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library (
     name = "add",
     hdrs = ["Add.h"],
     srcs = ["Add.cc"],
     deps = [
         ":command_interface",
+        ":pathspec",
         "//fs:fsmanager",
         ":worktree"
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library (
+    name = "rm",
+    hdrs = ["Rm.h"],
+    srcs = ["Rm.cc"],
+    deps = [
+        ":command_interface",
+        ":pathspec",
+        "//cache:cache",
+        "//compression:zlib",
+        "//fs:fsmanager",
+        "//hash:hex",
+        "//hash:sha1",
     ],
     visibility = ["//visibility:public"],
 )
@@ -48,5 +72,31 @@ cc_test(
         "@googletest//:gtest_main",
         "//core/repo:repo",
         "//fs:fsmanager"
+    ],
+)
+
+cc_test(
+    name = "pathspec_test",
+    srcs = ["PathspecTest.cc"],
+    deps = [
+        ":pathspec",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "rm_test",
+    srcs = ["RmTest.cc"],
+    deps = [
+        ":rm",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "//cache:cache",
+        "//compression:zlib",
+        "//core/repo:repo",
+        "//fs:fsmanager",
+        "//hash:hex",
+        "//hash:sha1",
     ],
 )
