@@ -1,4 +1,9 @@
 #pragma once
+#include <arpa/inet.h>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
 #include <string>
 
 #define CACHE_SIGNATURE 0x44495243	/* "DIRC" */
@@ -35,3 +40,23 @@ struct cache_entry {
 } ;
 
 using cache_entry_ptr = std::unique_ptr<cache_entry, void(*)(void*)> ;
+
+// the fixed part of an entry is 62 bytes on disk
+static_assert (offsetof (cache_entry, name) == 62, "cache_entry no longer matches the on-disk entry layout") ;
+
+// Number of bytes an entry takes: the fixed part, the name and its NULs, a multiple of 8.
+// The name length is capped at 0xfff in the flags, so longer names have to be measured
+inline size_t cache_entry_bytes (const cache_entry* ce)
+{
+	size_t len = ce_namelen (ce) ;
+	if (len == CE_NAMEMASK)
+		len = strlen (ce->name) ;
+	return cache_entry_size (len) ;
+}
+
+// The fields of a cache_entry are kept in network byte order, exactly as they are on disk.
+// This hands out the mode as a plain number: 0100644, 0100755 or 0120000
+inline uint32_t cache_entry_mode (const cache_entry* ce)
+{
+	return ntohl (ce->ce_mode) ;
+}
