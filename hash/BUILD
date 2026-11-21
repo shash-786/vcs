@@ -34,11 +34,27 @@ cc_library (
     visibility = ["//visibility:public"],
 )
 
+cc_library (
+    name = "hex",
+    hdrs = [ "Hex.h" ],
+    visibility = ["//visibility:public"],
+)
+
 cc_test (
     name = "sha1_test",
     srcs = ["SHA1HashTest.cc"],
     deps = [
         ":sha1",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ]
+)
+
+cc_test (
+    name = "hex_test",
+    srcs = ["HexTest.cc"],
+    deps = [
+        ":hex",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ]

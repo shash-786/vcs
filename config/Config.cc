@@ -1,8 +1,13 @@
 #include "Config.h"
 
-int Configuration::LoadGlobalConfig()
+std::string Configuration::git_name ;
+std::string Configuration::git_email ;
+
+bool Configuration::LoadGlobalConfig()
 {
-    return 0;
+    // TODO: parse user.name / user.email out of ~/.gitconfig. Only `commit` needs them,
+    // so until then loading is a no-op that succeeds and doesn't block init/add/rm.
+    return true ;
 }
 
 const std::string &Configuration::get_git_name()

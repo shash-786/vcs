@@ -13,7 +13,7 @@ class Configuration {
         git config --global user.email "your.email@example.com"
     */
     public:
-    static int LoadGlobalConfig() ;
+    static bool LoadGlobalConfig() ;
     static const std::string& get_git_name() ;
     static const std::string& get_git_email() ;
 
