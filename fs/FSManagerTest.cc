@@ -74,6 +74,44 @@ TEST_F(FSManagerTestFixture, DirectoryTest) {
 }
 
 
+TEST_F(FSManagerTestFixture, RenameTest) {
+    FS::FSManager m ;
+    std::vector<uint8_t> bytes(SAMPLE.begin(), SAMPLE.end()) ;
+    ASSERT_TRUE(m.writeFile(TEMP_PATH, "before.txt", bytes)) ;
+
+    EXPECT_TRUE(m.renameFile(TEMP_PATH/"before.txt", TEMP_PATH/"after.txt")) ;
+    EXPECT_FALSE(m.isPresent(TEMP_PATH/"before.txt")) ;
+    EXPECT_TRUE(m.isPresent(TEMP_PATH/"after.txt")) ;
+
+    // renaming over a file that is there replaces it: this is how the index gets written
+    ASSERT_TRUE(m.writeFile(TEMP_PATH, "other.txt", std::vector<uint8_t>{'x'})) ;
+    EXPECT_TRUE(m.renameFile(TEMP_PATH/"other.txt", TEMP_PATH/"after.txt")) ;
+    auto result = m.readFile(TEMP_PATH/"after.txt") ;
+    ASSERT_TRUE(result.success()) ;
+    EXPECT_EQ(result.value().size(), 1u) ;
+
+    // a file that is not there cannot be renamed
+    EXPECT_FALSE(m.renameFile(TEMP_PATH/"missing.txt", TEMP_PATH/"nowhere.txt")) ;
+}
+
+TEST_F(FSManagerTestFixture, RemoveSymlinkTest) {
+    FS::FSManager m ;
+    // a symlink goes itself, whatever it points at
+    std::filesystem::create_symlink("sample.txt", TEMP_PATH/"link_to_file") ;
+    std::filesystem::create_symlink("does_not_exist", TEMP_PATH/"dangling") ;
+    std::filesystem::create_directory(TEMP_PATH/"adir") ;
+    std::filesystem::create_directory_symlink("adir", TEMP_PATH/"link_to_dir") ;
+
+    EXPECT_TRUE(m.removeFile(TEMP_PATH/"link_to_file")) ;
+    EXPECT_TRUE(std::filesystem::exists(TEMP_PATH/"sample.txt")) ;      // the target is still there
+    EXPECT_TRUE(m.removeFile(TEMP_PATH/"dangling")) ;
+    EXPECT_TRUE(m.removeFile(TEMP_PATH/"link_to_dir")) ;
+    EXPECT_TRUE(std::filesystem::is_directory(TEMP_PATH/"adir")) ;      // and so is this one
+
+    // a real directory is not a file
+    EXPECT_FALSE(m.removeFile(TEMP_PATH/"adir")) ;
+}
+
 int main(int argc, char *argv[]) {
     ::testing::InitGoogleTest(&argc, argv) ;
     return RUN_ALL_TESTS() ;

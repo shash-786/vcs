@@ -10,6 +10,7 @@ namespace FS
         Result<std::vector<uint8_t>, errorcode> readFile(const std::filesystem::path &inputfile) override ;
         bool writeFile(const std::filesystem::path &inputfile, const std::string& fname, std::span<const uint8_t> data) override;
         bool removeFile(const std::filesystem::path &inputFile) override;
+        bool renameFile(const std::filesystem::path &from, const std::filesystem::path &to) override;
         bool removeDirectory(const std::filesystem::path &dirpath) override;
         bool createDirectory(const std::filesystem::path &root, const std::string& dname) override;
         bool createDirectories(const std::filesystem::path &dirs) override ;

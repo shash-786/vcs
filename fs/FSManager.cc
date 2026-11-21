@@ -51,17 +51,32 @@ bool FS::FSManager::writeFile(const std::filesystem::path &path, const std::stri
 
 bool FS::FSManager::removeFile(const std::filesystem::path &inputFile)
 {
-    if (!isPresent(inputFile)) {
+    // symlink_status does not follow links: a symlink is removed itself (even a dangling one, or
+    // one that points at a directory) instead of being judged by what it points at
+    std::error_code ec ;
+    auto status = std::filesystem::symlink_status(inputFile, ec) ;
+    if (ec || !std::filesystem::exists(status)) {
         std::cerr << "Does not exist -->" << inputFile << std::endl;
         return false;
     }
 
-    if (std::filesystem::is_directory(inputFile)) {
+    if (std::filesystem::is_directory(status)) {
         std::cerr<< "It is a directory." << std::endl ;
         return false ;
     }
 
-    return std::filesystem::remove(inputFile) ;
+    return std::filesystem::remove(inputFile, ec) && !ec ;
+}
+
+bool FS::FSManager::renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
+{
+    std::error_code ec ;
+    std::filesystem::rename(from, to, ec) ;
+    if (ec) {
+        std::cerr << "Unable to rename " << from << " to " << to << ": " << ec.message() << std::endl ;
+        return false ;
+    }
+    return true ;
 }
   
 bool FS::FSManager::removeDirectory(const std::filesystem::path &dirpath)
