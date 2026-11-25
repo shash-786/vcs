@@ -82,6 +82,41 @@ TEST_F(ZlibCompressionTestFixture, NonZlibDecompress)
     EXPECT_EQ(result.error(), errorcode::InvalidArgument) ;
 }
 
+// decompress() works on files, so the bytes take a detour through TEMP_PATH
+static std::vector<uint8_t> inflate_bytes(const std::vector<uint8_t>& packed)
+{
+    std::filesystem::path filepath = TEMP_PATH / "packed.zlib" ;
+    std::ofstream out(filepath, std::ios::binary) ;
+    out.write(reinterpret_cast<const char*>(packed.data()), packed.size()) ;
+    out.close() ;
+
+    Compression::ZlibUtils decompressor ;
+    auto result = decompressor.decompress(filepath) ;
+    EXPECT_TRUE(result.success()) ;
+    return result.success() ? result.value() : std::vector<uint8_t>{} ;
+}
+
+TEST_F(ZlibCompressionTestFixture, CompressBytesRoundTrip)
+{
+    Compression::ZlibUtils compressor ;
+    std::vector<uint8_t> input(SAMPLE.begin(), SAMPLE.end()) ;
+
+    auto result = compressor.compress(std::span<const uint8_t>(input)) ;
+    ASSERT_TRUE(result.success()) ;
+    std::vector<uint8_t> packed = result.value() ;
+
+    EXPECT_EQ(inflate_bytes(packed), input) ;
+}
+
+TEST_F(ZlibCompressionTestFixture, CompressEmptyBytes)
+{
+    Compression::ZlibUtils compressor ;
+    auto result = compressor.compress(std::span<const uint8_t>()) ;
+    ASSERT_TRUE(result.success()) ;
+    EXPECT_EQ(result.value().size(), 8u) ;      // even nothing has a header and a checksum, and nothing more
+    EXPECT_TRUE(inflate_bytes(result.value()).empty()) ;
+}
+
 int main(int argc, char *argv[]) 
 {
     ::testing::InitGoogleTest(&argc, argv) ;

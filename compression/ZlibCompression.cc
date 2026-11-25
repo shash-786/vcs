@@ -80,6 +80,23 @@ Result<std::vector<uint8_t>, errorcode> Compression::ZlibUtils::compress(const s
     return compressed;
 }
 
+Result<std::vector<uint8_t>, errorcode> Compression::ZlibUtils::compress(std::span<const uint8_t> data)
+{
+    // everything is in memory, so zlib can do it in one go: compressBound is the most the result can take
+    uLongf size = compressBound(data.size());
+    std::vector<uint8_t> compressed(size);
+
+    int ret = compress2(compressed.data(), &size, data.data(), data.size(), Z_DEFAULT_COMPRESSION);
+    if (ret != Z_OK)
+    {
+        fprintf(stderr, "compress2 error with ret %d\n", ret);
+        return errorcode::InternalError;
+    }
+
+    compressed.resize(size);
+    return compressed;
+}
+
 Result<std::vector<uint8_t>, errorcode> Compression::ZlibUtils::decompress(const std::filesystem::path &inputFile)
 {
 
