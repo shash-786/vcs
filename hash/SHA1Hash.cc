@@ -3,6 +3,7 @@
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <iostream>
 
