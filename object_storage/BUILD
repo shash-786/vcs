@@ -6,6 +6,7 @@ cc_library (
     srcs = [ "ObjectStore.cc" ],
     deps = [
         "//common:common",
+        "//compression:zlib",
         "//core/object:git_object",
         "//core/repo:repo",
         "//fs:fsmanager",
@@ -20,6 +21,7 @@ cc_test (
     srcs = [ "ObjectStoreTest.cc" ],
     deps = [
         ":object_store",
+        "//compression:zlib",
         "//core/repo:repo",
         "//fs:fsmanager",
         "@googletest//:gtest",

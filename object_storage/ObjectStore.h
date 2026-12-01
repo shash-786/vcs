@@ -29,6 +29,8 @@ class ObjectStore {
 
     // the id (40 hex digits) the object gets. Nothing is written
     Result<std::string, errorcode> hash_object(Object::type type, std::span<const uint8_t> content) ;
+    // hash_object, and the object is stored in .git/objects too (unless it is already there)
+    Result<std::string, errorcode> write_object(Object::type type, std::span<const uint8_t> content) ;
 
     private:
     FS::FSManager& manager ;

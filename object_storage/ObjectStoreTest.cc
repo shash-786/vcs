@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <set>
 #include <string>
+#include <unistd.h>
 #include "ObjectStore.h"
+#include "compression/ZlibCompression.h"
 #include "core/repo/Repository.h"
 #include "fs/FSManager.h"
 
@@ -26,6 +29,17 @@ class ObjectStoreTest : public ::testing::Test {
 
     static std::vector<uint8_t> bytes(const std::string& s) {
         return std::vector<uint8_t>(s.begin(), s.end()) ;
+    }
+
+    // what is inside the object file, once unpacked
+    std::string unpack(const std::string& id) {
+        Compression::ZlibUtils zlib ;
+        auto result = zlib.decompress(store.object_path(id)) ;
+        EXPECT_TRUE(result.success()) ;
+        if (result.err_present())
+            return "" ;
+        std::vector<uint8_t> raw = result.value() ;
+        return std::string(raw.begin(), raw.end()) ;
     }
 } ;
 
@@ -100,6 +114,98 @@ TEST_F(ObjectStoreTest, NotAnId) {
 }
 
 TEST_F(ObjectStoreTest, NothingIsThereInAFreshRepository) {
+    EXPECT_FALSE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a")) ;
+}
+
+TEST_F(ObjectStoreTest, WriteBlob) {
+    auto result = store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")) ;
+    ASSERT_TRUE(result.success()) ;
+    std::string id = result.value() ;
+
+    EXPECT_EQ(id, "ce013625030ba8dba906f756967f9e9ca394464a") ;
+    EXPECT_TRUE(store.has_object(id)) ;
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / ".git" / "objects" / "ce" / "013625030ba8dba906f756967f9e9ca394464a")) ;
+    // the file holds the zlib compressed payload, not the bare content
+    EXPECT_EQ(unpack(id), std::string("blob 6\0hello\n", 13)) ;
+}
+
+TEST_F(ObjectStoreTest, WriteEmptyBlob) {
+    auto result = store.write_object(Object::type::OBJECT_BLOB, {}) ;
+    ASSERT_TRUE(result.success()) ;
+    EXPECT_EQ(result.value(), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391") ;
+    EXPECT_EQ(unpack(result.value()), std::string("blob 0\0", 7)) ;
+}
+
+TEST_F(ObjectStoreTest, WriteTreeAndCommitObjects) {
+    auto tree = store.write_object(Object::type::OBJECT_TREE, {}) ;
+    ASSERT_TRUE(tree.success()) ;
+    EXPECT_EQ(tree.value(), "4b825dc642cb6eb9a060e54bf8d69288fbee4904") ;
+    EXPECT_EQ(unpack(tree.value()), std::string("tree 0\0", 7)) ;
+
+    auto commit = store.write_object(Object::type::OBJECT_COMMIT, bytes("hello\n")) ;
+    ASSERT_TRUE(commit.success()) ;
+    EXPECT_EQ(unpack(commit.value()), std::string("commit 6\0hello\n", 15)) ;
+}
+
+TEST_F(ObjectStoreTest, ObjectFilesAreReadOnly) {
+    std::string id = store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")).value() ;
+    auto perms = std::filesystem::status(store.object_path(id)).permissions() ;
+    using std::filesystem::perms ;
+    EXPECT_EQ(perms & (perms::owner_write | perms::group_write | perms::others_write), perms::none) ;
+    EXPECT_NE(perms & perms::owner_read, perms::none) ;
+}
+
+TEST_F(ObjectStoreTest, WritingTheSameObjectAgainLeavesItAlone) {
+    std::string id = store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")).value() ;
+    std::filesystem::path path = store.object_path(id) ;
+
+    // pretend the file is old: a second write must not touch it
+    auto then = std::filesystem::file_time_type::clock::now() - std::chrono::hours(48) ;
+    std::filesystem::last_write_time(path, then) ;
+
+    auto again = store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")) ;
+    ASSERT_TRUE(again.success()) ;
+    EXPECT_EQ(again.value(), id) ;
+    EXPECT_EQ(std::filesystem::last_write_time(path), then) ;
+}
+
+TEST_F(ObjectStoreTest, NoTemporaryFilesAreLeftBehind) {
+    store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")) ;
+    store.write_object(Object::type::OBJECT_BLOB, bytes("world\n")) ;
+
+    // two objects, two fan-out directories (ce for hello, cc for world) and nothing else
+    std::set<std::string> names ;
+    for (const auto& entry : std::filesystem::directory_iterator(root / ".git" / "objects"))
+        names.insert(entry.path().filename().string()) ;
+    EXPECT_EQ(names, (std::set<std::string>{"cc", "ce"})) ;
+}
+
+TEST_F(ObjectStoreTest, DifferentContentGetsDifferentFiles) {
+    std::string a = store.write_object(Object::type::OBJECT_BLOB, bytes("one")).value() ;
+    std::string b = store.write_object(Object::type::OBJECT_BLOB, bytes("two")).value() ;
+    EXPECT_NE(a, b) ;
+    EXPECT_EQ(unpack(a), std::string("blob 3\0one", 10)) ;
+    EXPECT_EQ(unpack(b), std::string("blob 3\0two", 10)) ;
+}
+
+TEST_F(ObjectStoreTest, WriteBigObject) {
+    std::string big ;
+    for (int i = 0; i < 400000; i++)
+        big += "line " + std::to_string(i) + "\n" ;        // a few MB, more than one zlib chunk
+    auto result = store.write_object(Object::type::OBJECT_BLOB, bytes(big)) ;
+    ASSERT_TRUE(result.success()) ;
+    EXPECT_EQ(result.value(), store.hash_object(Object::type::OBJECT_BLOB, bytes(big)).value()) ;
+    EXPECT_TRUE(unpack(result.value()) == "blob " + std::to_string(big.size()) + std::string(1, '\0') + big) ;
+}
+
+TEST_F(ObjectStoreTest, WriteFailsWhenObjectsCannotBeWritten) {
+    if (geteuid() == 0)
+        return ;        // root can write anywhere
+    std::filesystem::permissions(root / ".git" / "objects", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec) ;
+    auto result = store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")) ;
+    std::filesystem::permissions(root / ".git" / "objects", std::filesystem::perms::owner_all) ;
+    ASSERT_TRUE(result.err_present()) ;
+    EXPECT_EQ(result.error(), errorcode::WriteError) ;
     EXPECT_FALSE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a")) ;
 }
 
