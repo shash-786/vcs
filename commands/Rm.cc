@@ -221,7 +221,7 @@ namespace
         if (S_ISLNK (st.st_mode)) {
             // a symlink's blob is the text of the link, not what it points at
             std::error_code ec ;
-            std::string target = std::filesystem::read_symlink (ce->name, ec).string() ;
+            std::string target = std::filesystem::read_symlink(std::filesystem::path(ce->name), ec).string();
             if (ec)
                 return true ;
             std::string header = "blob " + std::to_string (target.size()) + '\0' ;

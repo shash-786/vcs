@@ -8,6 +8,21 @@
 #include "core/repo/Repository.h"
 #include "fs/FSManager.h"
 
+// Loose objects as git itself wrote them (git 2.50, level 1 compression, so they start with 78 01):
+// the blob "hello\n", the tree that holds it as a.txt and the commit of that tree.
+static const std::vector<uint8_t> GIT_WRITTEN_BLOB = {
+    0x78, 0x01, 0x4b, 0xca, 0xc9, 0x4f, 0x52, 0x30, 0x63, 0xc8,
+    0x48, 0xcd, 0xc9, 0xc9, 0xe7, 0x02, 0x00, 0x1d, 0xc5, 0x04,
+    0x14,
+} ;
+static const std::vector<uint8_t> GIT_WRITTEN_TREE = {
+    0x78, 0x01, 0x2b, 0x29, 0x4a, 0x4d, 0x55, 0x30, 0x36, 0x66,
+    0x30, 0x34, 0x30, 0x30, 0x33, 0x31, 0x51, 0x48, 0xd4, 0x2b,
+    0xa9, 0x28, 0x61, 0x38, 0xc7, 0x68, 0xa6, 0xca, 0xcc, 0xbd,
+    0xe2, 0xf6, 0x4a, 0xb6, 0xef, 0x61, 0xd3, 0xea, 0xe7, 0xcd,
+    0x59, 0x3c, 0xc5, 0xcd, 0x0b, 0x00, 0xff, 0x85, 0x0e, 0x42,
+} ;
+
 // every test gets an empty repository to work in
 class ObjectStoreTest : public ::testing::Test {
     protected:
@@ -29,6 +44,20 @@ class ObjectStoreTest : public ::testing::Test {
 
     static std::vector<uint8_t> bytes(const std::string& s) {
         return std::vector<uint8_t>(s.begin(), s.end()) ;
+    }
+
+    // put `file` where the object `id` would be, whatever it is
+    void plant(const std::string& id, const std::vector<uint8_t>& file) {
+        std::filesystem::path path = store.object_path(id) ;
+        std::filesystem::create_directories(path.parent_path()) ;
+        ASSERT_TRUE(manager.writeFile(path.parent_path(), path.filename().string(), file)) ;
+    }
+
+    // plant() with `payload` compressed: it is a proper zlib file, but maybe not a proper object
+    void plant_payload(const std::string& id, const std::string& payload) {
+        Compression::ZlibUtils zlib ;
+        std::vector<uint8_t> raw = bytes(payload) ;
+        plant(id, zlib.compress(std::span<const uint8_t>(raw)).value()) ;
     }
 
     // what is inside the object file, once unpacked
@@ -207,6 +236,138 @@ TEST_F(ObjectStoreTest, WriteFailsWhenObjectsCannotBeWritten) {
     ASSERT_TRUE(result.err_present()) ;
     EXPECT_EQ(result.error(), errorcode::WriteError) ;
     EXPECT_FALSE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a")) ;
+}
+
+TEST_F(ObjectStoreTest, ReadBackWhatWasWritten) {
+    for (auto type : {Object::type::OBJECT_BLOB, Object::type::OBJECT_TREE, Object::type::OBJECT_COMMIT}) {
+        std::vector<uint8_t> content = bytes("some content\nover two lines\n") ;
+        std::string id = store.write_object(type, content).value() ;
+
+        auto result = store.read_object(id) ;
+        ASSERT_TRUE(result.success()) ;
+        ObjectStore::RawObject object = result.value() ;
+        EXPECT_EQ(object.type, type) ;
+        EXPECT_EQ(object.content, content) ;
+    }
+}
+
+TEST_F(ObjectStoreTest, ReadEmptyObject) {
+    std::string id = store.write_object(Object::type::OBJECT_BLOB, {}).value() ;
+    auto result = store.read_object(id) ;
+    ASSERT_TRUE(result.success()) ;
+    EXPECT_TRUE(result.value().content.empty()) ;
+}
+
+TEST_F(ObjectStoreTest, ContentMayHaveNulBytes) {
+    std::vector<uint8_t> content = bytes(std::string("a\0b\0\0c", 6)) ;
+    std::string id = store.write_object(Object::type::OBJECT_BLOB, content).value() ;
+    auto result = store.read_object(id) ;
+    ASSERT_TRUE(result.success()) ;
+    EXPECT_EQ(result.value().content, content) ;
+}
+
+TEST_F(ObjectStoreTest, ReadBigObject) {
+    std::string big ;
+    for (int i = 0; i < 400000; i++)
+        big += "line " + std::to_string(i) + "\n" ;
+    std::string id = store.write_object(Object::type::OBJECT_BLOB, bytes(big)).value() ;
+    auto result = store.read_object(id) ;
+    ASSERT_TRUE(result.success()) ;
+    EXPECT_TRUE(result.value().content == bytes(big)) ;
+}
+
+TEST_F(ObjectStoreTest, ReadObjectsWrittenByGit) {
+    plant("ce013625030ba8dba906f756967f9e9ca394464a", GIT_WRITTEN_BLOB) ;
+    plant("2e81171448eb9f2ee3821e3d447aa6b2fe3ddba1", GIT_WRITTEN_TREE) ;
+
+    auto blob = store.read_object("ce013625030ba8dba906f756967f9e9ca394464a") ;
+    ASSERT_TRUE(blob.success()) ;
+    EXPECT_EQ(blob.value().type, Object::type::OBJECT_BLOB) ;
+    EXPECT_EQ(blob.value().content, bytes("hello\n")) ;
+
+    // "<mode> <name>\0<20 raw bytes of the id>": 13 bytes of text, then the id of the blob
+    auto tree_result = store.read_object("2e81171448eb9f2ee3821e3d447aa6b2fe3ddba1") ;
+    ASSERT_TRUE(tree_result.success()) ;
+    ObjectStore::RawObject tree = tree_result.value() ;
+    EXPECT_EQ(tree.type, Object::type::OBJECT_TREE) ;
+    ASSERT_EQ(tree.content.size(), 33u) ;
+    EXPECT_EQ(std::string(tree.content.begin(), tree.content.begin() + 13), std::string("100644 a.txt\0", 13)) ;
+    EXPECT_EQ(tree.content[13], 0xce) ;     // the blob id ce0136...
+}
+
+TEST_F(ObjectStoreTest, WhatWeWriteIsWhatGitWrites) {
+    // the compressed bytes differ (git uses level 1) but what is inside is the same
+    store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")) ;
+    EXPECT_EQ(unpack("ce013625030ba8dba906f756967f9e9ca394464a"), std::string("blob 6\0hello\n", 13)) ;
+
+    Compression::ZlibUtils zlib ;
+    std::filesystem::path theirs = root / "theirs" ;
+    ASSERT_TRUE(manager.writeFile(root, "theirs", GIT_WRITTEN_BLOB)) ;
+    auto inflated = zlib.decompress(theirs) ;
+    ASSERT_TRUE(inflated.success()) ;
+    std::vector<uint8_t> raw = inflated.value() ;
+    EXPECT_EQ(std::string(raw.begin(), raw.end()), unpack("ce013625030ba8dba906f756967f9e9ca394464a")) ;
+}
+
+TEST_F(ObjectStoreTest, ReadIdInAnyCase) {
+    store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")) ;
+    EXPECT_TRUE(store.read_object("CE013625030BA8DBA906F756967F9E9CA394464A").success()) ;
+}
+
+TEST_F(ObjectStoreTest, ReadMissingObject) {
+    auto result = store.read_object("ce013625030ba8dba906f756967f9e9ca394464a") ;
+    ASSERT_TRUE(result.err_present()) ;
+    EXPECT_EQ(result.error(), errorcode::NotFound) ;
+}
+
+TEST_F(ObjectStoreTest, ReadNotAnId) {
+    for (const std::string& id : {"", "ce01362", "main", "../../../etc/passwd", "ge013625030ba8dba906f756967f9e9ca394464a"}) {
+        auto result = store.read_object(id) ;
+        ASSERT_TRUE(result.err_present()) ;
+        EXPECT_EQ(result.error(), errorcode::InvalidArgument) ;
+    }
+}
+
+TEST_F(ObjectStoreTest, ReadFileThatIsNotZlib) {
+    std::string id = "ce013625030ba8dba906f756967f9e9ca394464a" ;
+    plant(id, bytes("this is not a zlib stream at all")) ;
+    auto result = store.read_object(id) ;
+    ASSERT_TRUE(result.err_present()) ;
+    EXPECT_EQ(result.error(), errorcode::ReadError) ;
+}
+
+TEST_F(ObjectStoreTest, ReadTruncatedFile) {
+    std::string id = "ac1bbd6b29d52a2408a307f942c3a4175c5482e6" ;
+    // the commit git wrote, without its last 40 bytes
+    plant(id, std::vector<uint8_t>(GIT_WRITTEN_TREE.begin(), GIT_WRITTEN_TREE.end() - 40)) ;
+    auto result = store.read_object(id) ;
+    ASSERT_TRUE(result.err_present()) ;
+    EXPECT_EQ(result.error(), errorcode::ReadError) ;
+}
+
+TEST_F(ObjectStoreTest, ReadObjectWithABrokenHeader) {
+    std::string id = "ce013625030ba8dba906f756967f9e9ca394464a" ;
+    std::vector<std::string> payloads = {
+        std::string(),                                  // nothing at all
+        std::string("blob 3abc"),                       // no NUL
+        std::string("blob3\0abc", 9),                   // no space
+        std::string("\0abc", 4),                        // no header
+        std::string("blorb 3\0abc", 11),                // type that does not exist
+        std::string("blob x\0abc", 10),                 // size is not a number
+        std::string("blob -3\0abc", 11),
+        std::string("blob +3\0abc", 11),
+        std::string("blob \0abc", 9),                   // size is missing
+        std::string("blob 3 \0abc", 11),
+        std::string("blob 99999999999999999999999999\0abc", 33),   // size does not fit
+        std::string("blob 4\0abc", 10),                 // size too big for the content
+        std::string("blob 2\0abc", 10),                 // size too small
+    } ;
+    for (const std::string& payload : payloads) {
+        plant_payload(id, payload) ;
+        auto result = store.read_object(id) ;
+        ASSERT_TRUE(result.err_present()) << "payload: " << payload ;
+        EXPECT_EQ(result.error(), errorcode::ReadError) ;
+    }
 }
 
 int main(int argc, char *argv[]) {

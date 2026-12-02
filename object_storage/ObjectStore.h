@@ -15,6 +15,12 @@
 // compressed "<type> <size>\0<content>", the same text the id is the SHA-1 of
 class ObjectStore {
     public:
+    // what read_object hands back: the type and the content, without the "<type> <size>\0" in front
+    struct RawObject {
+        Object::type type ;
+        std::vector<uint8_t> content ;
+    } ;
+
     ObjectStore(FS::FSManager& manager_, Repo::Repository& repo_) : manager(manager_), repo(repo_) {}
 
     // `text` as the lowercase 40 hex digits of an id, nullopt if it is not an id
@@ -31,6 +37,9 @@ class ObjectStore {
     Result<std::string, errorcode> hash_object(Object::type type, std::span<const uint8_t> content) ;
     // hash_object, and the object is stored in .git/objects too (unless it is already there)
     Result<std::string, errorcode> write_object(Object::type type, std::span<const uint8_t> content) ;
+    // Load the object `id`. InvalidArgument if it is not an id, NotFound if there is no such object,
+    // ReadError if the file is there but is not a proper object
+    Result<RawObject, errorcode> read_object(const std::string& id) ;
 
     private:
     FS::FSManager& manager ;

@@ -4,8 +4,18 @@
 #include "hash/SHA1Hash.h"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <iostream>
 #include <unistd.h>
+
+static std::optional<Object::type> type_from_name(std::string_view name)
+{
+    for (const auto& [type, text] : Object::enum_to_str) {
+        if (text == name)
+            return type ;
+    }
+    return std::nullopt ;
+}
 
 std::optional<std::string> ObjectStore::normalize_id(std::string_view text)
 {
@@ -93,4 +103,54 @@ Result<std::string, errorcode> ObjectStore::write_object(Object::type type, std:
         return errorcode::WriteError ;
     }
     return id.value() ;
+}
+
+Result<ObjectStore::RawObject, errorcode> ObjectStore::read_object(const std::string& id)
+{
+    auto key = normalize_id(id) ;
+    if (!key)
+        return errorcode::InvalidArgument ;
+
+    std::filesystem::path path = object_path(*key) ;
+    if (!manager.isPresent(path))
+        return errorcode::NotFound ;
+
+    auto corrupt = [&] () {
+        std::cerr << "error: object " << *key << " is corrupt" << std::endl ;
+        return errorcode::ReadError ;
+    } ;
+
+    Compression::ZlibUtils zlib ;
+    auto inflated = zlib.decompress(path) ;
+    if (inflated.err_present())
+        return corrupt() ;
+    std::vector<uint8_t> payload = inflated.value() ;
+
+    // "<type> <size>\0<content>"
+    auto nul = std::find(payload.begin(), payload.end(), 0) ;
+    if (nul == payload.end())
+        return corrupt() ;
+    std::string header(payload.begin(), nul) ;
+
+    size_t space = header.find(' ') ;
+    if (space == std::string::npos)
+        return corrupt() ;
+    auto type = type_from_name(std::string_view(header).substr(0, space)) ;
+    if (!type)
+        return corrupt() ;
+
+    size_t size = 0 ;
+    const char* digits = header.data() + space + 1 ;
+    const char* end = header.data() + header.size() ;
+    auto parsed = std::from_chars(digits, end, size) ;
+    if (parsed.ec != std::errc() || parsed.ptr != end)
+        return corrupt() ;
+
+    RawObject object ;
+    object.type = *type ;
+    object.content.assign(nul + 1, payload.end()) ;
+    // a size that does not match is how a truncated file shows
+    if (object.content.size() != size)
+        return corrupt() ;
+    return object ;
 }
