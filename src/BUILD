@@ -17,6 +17,5 @@ cc_binary (
         "//config:config",
         "//core/repo:repo",
         "//fs:fsmanager",
-        "@boost.program_options",
     ],
 )

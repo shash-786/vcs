@@ -7,7 +7,3 @@ bazel_dep(name="googletest", version="1.14.0.bcr.1")
 bazel_dep(name = "zlib", version = "1.3.1.bcr.7")
 bazel_dep(name = "openssl", version = "3.3.1.bcr.0")
 bazel_dep(name = "boringssl", version = "0.0.0-20240530-2db0eb3")
-
-# CLI parsing for src/main.cc. 1.89.0.bcr.2 asks for the same rules_cc (0.2.4) we pin above;
-# 1.90.x would silently bump it to 0.2.16. Needs Bazel >= 7.6.
-bazel_dep(name = "boost.program_options", version = "1.89.0.bcr.2")
