@@ -1,9 +1,12 @@
 #include "Add.h"
 #include "Pathspec.h"
+#include "hash/Hex.h"
 #include <algorithm>
 #include <cerrno>
+#include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <dirent.h>
 #include <string.h>
 #include <fnmatch.h>
@@ -444,12 +447,108 @@ int Command::Add::execute(std::vector<std::string> &args) {
     if (int rc = get_and_filter_work_tree_files(*w, pathspecs, originals))
         return rc ;
 
+    if (!cache.read_index()) {
+        std::cerr << "fatal: index file corrupt" << std::endl ;
+        return 128 ;
+    }
+
+    // What there is to add: the files that are not in the index yet, and the ones that changed since
+    std::vector<Staged> todo ;
+    for (const worktree_entry& f : w->files) {
+        struct stat st ;
+        if (lstat(f.name.c_str(), &st) != 0)
+            continue ;      // gone since the crawl
+
+        const cache_entry* ce = cache.find(f.name) ;
+        if (!ce || differs_from_index(ce, st))
+            todo.push_back({f.name, st}) ;
+    }
+
     if (dry_run) {
-        for (const worktree_entry& f : w->files)
-            std::cout << "add '" << f.name << "'" << std::endl ;
+        for (const Staged& s : todo)
+            std::cout << "add '" << s.name << "'" << std::endl ;
         return 0 ;
     }
 
-    // TODO: Index file Logic
+    // Every file is tried, so that all the problems get reported at once. But with one problem
+    // nothing is added: the index stays what it was
+    bool failed = false ;
+    for (const Staged& s : todo)
+        failed |= !stage(s) ;
+    if (failed) {
+        std::cerr << "fatal: adding files failed" << std::endl ;
+        return 128 ;
+    }
+
+    if (!todo.empty() && !cache.write_index()) {
+        std::cerr << "fatal: Unable to write new index file" << std::endl ;
+        return 128 ;
+    }
     return 0 ;
+}
+
+// the content of a file, or the text of a symlink: what a blob is made of. false, and `why`, if it cannot be read
+static bool read_blob_content(const std::string& path, std::vector<uint8_t>& content, std::string& why)
+{
+    std::error_code ec ;
+    if (std::filesystem::is_symlink(path, ec)) {
+        std::string target = std::filesystem::read_symlink(path, ec).string() ;
+        if (ec) {
+            why = ec.message() ;
+            return false ;
+        }
+        content.assign(target.begin(), target.end()) ;
+        return true ;
+    }
+
+    std::ifstream in(path, std::ios::binary) ;
+    if (!in.is_open()) {
+        why = std::strerror(errno) ;
+        return false ;
+    }
+    content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()) ;
+    return true ;
+}
+
+// Does the file say something else than its index entry? The mode, or the content (by its blob id)
+bool Command::Add::differs_from_index(const cache_entry* ce, const struct stat& st)
+{
+    if (cache_mode_of(st) != cache_entry_mode(ce))
+        return true ;
+
+    std::vector<uint8_t> content ;
+    std::string why ;
+    if (!read_blob_content(ce->name, content, why))
+        return true ;       // cannot tell, so say it changed: staging it reports the problem
+
+    auto id = store.hash_object(Object::type::OBJECT_BLOB, content) ;
+    auto raw = id.success() ? Hash::hex_to_raw(id.value()) : std::nullopt ;
+    /*
+    • Pointer-like syntax. If you have std::optional<std::string> opt = "hello";, writing opt->size() calls .size() 
+        directly on the underlying std::string. 
+        No safety checks. Like *opt, the -> operator assumes the optional holds a value.
+        Calling opt->member when the optional is empty (std::nullopt) results in undefined behavior 
+        (typically a crash or segmentation fault)—it does not throw an exception.
+    */
+    return !raw || std::memcmp(raw->data(), ce->sha1, raw->size()) != 0 ;
+}
+
+// Store the file as a blob and put it in the index (in memory: the caller writes the index).
+// false, after saying why, if that did not work
+bool Command::Add::stage(const Staged& file)
+{
+    std::vector<uint8_t> content ;
+    std::string why ;
+    if (!read_blob_content(file.name, content, why)) {
+        std::cerr << "error: open(\"" << file.name << "\"): " << why << std::endl ;
+        std::cerr << "error: unable to index file '" << file.name << "'" << std::endl ;
+        return false ;
+    }
+
+    auto id = store.write_object(Object::type::OBJECT_BLOB, content) ;
+    if (id.err_present()) {
+        std::cerr << "error: unable to index file '" << file.name << "'" << std::endl ;
+        return false ;
+    }
+    return cache.add_entry(file.name, file.st, *Hash::hex_to_raw(id.value())) ;
 }

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <sys/stat.h>
 
 #define CACHE_SIGNATURE 0x44495243	/* "DIRC" */
 #define CE_NAMEMASK  (0x0fff)
@@ -59,4 +60,11 @@ inline size_t cache_entry_bytes (const cache_entry* ce)
 inline uint32_t cache_entry_mode (const cache_entry* ce)
 {
 	return ntohl (ce->ce_mode) ;
+}
+
+// The mode git records for a file: 100644, or 100755 when the owner may execute it, and 120000
+// for a symlink. Any other permission bit is not kept
+inline uint32_t cache_mode_of (const struct stat& st)
+{
+	return S_ISLNK (st.st_mode) ? 0120000 : (0100000 | ((st.st_mode & 0100) ? 0755 : 0644)) ;
 }

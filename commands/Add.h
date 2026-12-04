@@ -1,7 +1,9 @@
 #pragma once
 #include "Command.h"
+#include "cache/CacheDir.h"
 #include "fs/FSManager.h"
 #include "commands/WorkTree.h"
+#include "object_storage/ObjectStore.h"
 
 namespace Command 
 {
@@ -9,7 +11,7 @@ namespace Command
     {
     public:
         int execute (std::vector<std::string>& args) override ;
-        Add(FS::FSManager& manager_, Repo::Repository& repo_, std::string prefix_) : manager(manager_), repo(repo_), prefix(prefix_) {} 
+        Add(FS::FSManager& manager_, Repo::Repository& repo_, std::string prefix_) : repo(repo_), prefix(prefix_), cache(manager_, repo_), store(manager_, repo_) {}
 
         std::string _resolve(std::string& path) ;
         std::string find_common_root(std::span<const std::string> args) ;
@@ -22,11 +24,20 @@ namespace Command
         void read_work_tree(worktree& w, const std::string& path, const std::string& base) ;
 
     private:
-        FS::FSManager& manager ;
         Repo::Repository& repo ;
         std::string prefix ;
         bool dry_run = false ;
         bool force = false ;
+        CacheDir cache ;
+        ObjectStore store ;
+
+        // a file to put in the index, with what lstat said about it
+        struct Staged {
+            std::string name ;
+            struct stat st ;
+        } ;
+        bool differs_from_index(const cache_entry* ce, const struct stat& st) ;
+        bool stage(const Staged& file) ;
 
         int _read_work_tree_recursive(worktree& w, const std::string& path, const std::string& base) ;
         bool resolve_paths(std::vector<std::string>& args) ;

@@ -210,9 +210,7 @@ bool CacheDir::add_entry (const std::string& name, const struct stat& st, const 
     ce->ce_mtime.nsec = htonl (static_cast<uint32_t> (CE_MTIME (st).tv_nsec)) ;
     ce->ce_dev = htonl (static_cast<uint32_t> (st.st_dev)) ;
     ce->ce_ino = htonl (static_cast<uint32_t> (st.st_ino)) ;
-    // git does not store the permissions as they are: a file is 100644 or 100755, a symlink 120000
-    uint32_t mode = S_ISLNK (st.st_mode) ? 0120000 : (0100000 | ((st.st_mode & 0100) ? 0755 : 0644)) ;
-    ce->ce_mode = htonl (mode) ;
+    ce->ce_mode = htonl (cache_mode_of (st)) ;
     ce->ce_uid = htonl (static_cast<uint32_t> (st.st_uid)) ;
     ce->ce_gid = htonl (static_cast<uint32_t> (st.st_gid)) ;
     ce->ce_size = htonl (static_cast<uint32_t> (st.st_size)) ;

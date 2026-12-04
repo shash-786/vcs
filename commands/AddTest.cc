@@ -1,10 +1,14 @@
 #include <gtest/gtest.h>
 #include "Add.h"
+#include "cache/CacheDir.h"
 #include "core/repo/Repository.h"
 #include "fs/FSManager.h"
+#include "hash/Hex.h"
+#include "object_storage/ObjectStore.h"
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <unistd.h>
 
 class AddTest : public ::testing::Test {
 protected:
@@ -324,6 +328,274 @@ TEST_F(AddWorkTreeTest, DashDashEndsTheOptions) {
     touch("-n");
     Command::Add add(manager, repo, "");
     EXPECT_EQ(run(add, {"-n", "--", "-n"}), "add '-n'\n");
+}
+
+// `vcs add` with the index and the object database: what gets staged
+class AddStageTest : public AddWorkTreeTest {
+protected:
+    ObjectStore store{manager, repo};
+
+    static std::vector<uint8_t> bytes(const std::string& s) {
+        return std::vector<uint8_t>(s.begin(), s.end());
+    }
+
+    std::string blob_id(const std::string& content) {
+        return store.hash_object(Object::type::OBJECT_BLOB, bytes(content)).value();
+    }
+
+    // "<mode> <id> <name>" for every entry of the index
+    std::vector<std::string> staged() {
+        CacheDir cache(manager, repo);
+        EXPECT_TRUE(cache.read_index());
+        std::vector<std::string> lines;
+        for (const auto& ce : cache.entries()) {
+            std::ostringstream line;
+            line << std::oct << cache_entry_mode(ce.get()) << std::dec << " "
+                 << Hash::raw_to_hex(std::span<const uint8_t>(ce->sha1, 20)) << " " << ce->name;
+            lines.push_back(line.str());
+        }
+        return lines;
+    }
+
+    // what the blob `id` holds
+    std::string blob_content(const std::string& id) {
+        auto object = store.read_object(id);
+        EXPECT_TRUE(object.success());
+        if (object.err_present())
+            return "";
+        std::vector<uint8_t> raw = object.value().content;
+        return std::string(raw.begin(), raw.end());
+    }
+
+    std::string file_text(const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    }
+
+    int add(std::vector<std::string> args, const std::string& prefix = "") {
+        Command::Add cmd(manager, repo, prefix);
+        int rc = -1;
+        out = run(cmd, args, &rc);
+        return rc;
+    }
+
+    std::string out;
+};
+
+TEST_F(AddStageTest, StagesANewFile) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"a.txt"}), 0);
+    EXPECT_EQ(out, "");
+    EXPECT_EQ(last_err, "");
+
+    EXPECT_EQ(staged(), (std::vector<std::string>{"100644 ce013625030ba8dba906f756967f9e9ca394464a a.txt"}));
+    // and the content is in the object database
+    EXPECT_EQ(blob_content("ce013625030ba8dba906f756967f9e9ca394464a"), "hello\n");
+}
+
+TEST_F(AddStageTest, StagesEverythingBelowADirectory) {
+    touch("top.txt", "world\n");
+    touch("sub/b.txt", "hello\n");
+    touch("sub/deep/c.txt", "hello\n");
+    EXPECT_EQ(add({"."}), 0);
+    EXPECT_EQ(staged(), (std::vector<std::string>{
+        "100644 ce013625030ba8dba906f756967f9e9ca394464a sub/b.txt",
+        "100644 ce013625030ba8dba906f756967f9e9ca394464a sub/deep/c.txt",
+        "100644 cc628ccd10742baea8241c5924df992b5c019f71 top.txt",
+    }));
+    // the same content is one object
+    EXPECT_TRUE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a"));
+}
+
+TEST_F(AddStageTest, TheExecutableBitIsKept) {
+    touch("run.sh", "#!/bin/sh\n");
+    touch("plain.txt", "x\n");
+    std::filesystem::permissions("run.sh", std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
+    EXPECT_EQ(add({"."}), 0);
+    std::vector<std::string> entries = staged();
+    ASSERT_EQ(entries.size(), 2u);
+    EXPECT_EQ(entries[0].substr(0, 6), "100644");     // plain.txt
+    EXPECT_EQ(entries[1].substr(0, 6), "100755");     // run.sh
+}
+
+TEST_F(AddStageTest, ASymlinkIsStoredAsItsText) {
+    touch("a.txt", "hello\n");
+    std::filesystem::create_symlink("a.txt", "link");
+    std::filesystem::create_symlink("nowhere", "dangling");
+    EXPECT_EQ(add({"."}), 0);
+    EXPECT_EQ(staged(), (std::vector<std::string>{
+        "100644 ce013625030ba8dba906f756967f9e9ca394464a a.txt",
+        "120000 5425ec0feb1edc20db0d742ffb8877b972b46134 dangling",     // "nowhere"
+        "120000 8d14cbf983b3fad683171c9418998d9f68340823 link",         // "a.txt": not the content it points at
+    }));
+    EXPECT_EQ(blob_content("8d14cbf983b3fad683171c9418998d9f68340823"), "a.txt");
+}
+
+TEST_F(AddStageTest, EmptyAndBinaryFiles) {
+    touch("empty", "");
+    touch("nul.bin", std::string("a\0b\0\0c", 6));
+    EXPECT_EQ(add({"."}), 0);
+    EXPECT_EQ(staged(), (std::vector<std::string>{
+        "100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 empty",
+        "100644 " + blob_id(std::string("a\0b\0\0c", 6)) + " nul.bin",
+    }));
+    EXPECT_EQ(blob_content(blob_id(std::string("a\0b\0\0c", 6))), std::string("a\0b\0\0c", 6));
+}
+
+TEST_F(AddStageTest, TheEntryHasTheFileStat) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"a.txt"}), 0);
+
+    struct stat st;
+    ASSERT_EQ(lstat("a.txt", &st), 0);
+    CacheDir cache(manager, repo);
+    ASSERT_TRUE(cache.read_index());
+    const cache_entry* ce = cache.find("a.txt");
+    ASSERT_TRUE(ce != nullptr);
+    EXPECT_EQ(ntohl(ce->ce_size), 6u);
+    EXPECT_EQ(ntohl(ce->ce_mtime.sec), static_cast<uint32_t>(st.st_mtime));
+    EXPECT_EQ(ntohl(ce->ce_ino), static_cast<uint32_t>(st.st_ino));
+}
+
+TEST_F(AddStageTest, AFileThatChangedIsStagedAgain) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"a.txt"}), 0);
+
+    touch("a.txt", "world\n");
+    EXPECT_EQ(add({"a.txt"}), 0);
+    EXPECT_EQ(staged(), (std::vector<std::string>{"100644 cc628ccd10742baea8241c5924df992b5c019f71 a.txt"}));
+    EXPECT_EQ(blob_content("cc628ccd10742baea8241c5924df992b5c019f71"), "world\n");
+    // the first version stays in the database: objects are never deleted
+    EXPECT_TRUE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a"));
+}
+
+TEST_F(AddStageTest, AChangedModeIsStagedToo) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"a.txt"}), 0);
+    std::filesystem::permissions("a.txt", std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
+
+    EXPECT_EQ(add({"-n", "a.txt"}), 0);
+    EXPECT_EQ(out, "add 'a.txt'\n");
+    EXPECT_EQ(add({"a.txt"}), 0);
+    EXPECT_EQ(staged(), (std::vector<std::string>{"100755 ce013625030ba8dba906f756967f9e9ca394464a a.txt"}));
+}
+
+TEST_F(AddStageTest, AnUnchangedFileLeavesTheIndexAlone) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"."}), 0);
+    std::string before = file_text(repo.getIndexPath());
+
+    // even if it was touched: same content, nothing to stage
+    auto then = std::filesystem::file_time_type::clock::now() + std::chrono::hours(1);
+    std::filesystem::last_write_time("a.txt", then);
+    EXPECT_EQ(add({"-n", "."}), 0);
+    EXPECT_EQ(out, "");
+    EXPECT_EQ(add({"."}), 0);
+    EXPECT_EQ(file_text(repo.getIndexPath()), before);
+}
+
+TEST_F(AddStageTest, TheOtherEntriesStayAsTheyAre) {
+    touch("a.txt", "hello\n");
+    touch("b.txt", "world\n");
+    EXPECT_EQ(add({"."}), 0);
+    touch("a.txt", "changed\n");
+    touch("b.txt", "changed\n");
+    touch("c.txt", "new\n");
+
+    EXPECT_EQ(add({"a.txt"}), 0);
+    std::vector<std::string> entries = staged();
+    ASSERT_EQ(entries.size(), 2u);
+    EXPECT_EQ(entries[0], "100644 " + blob_id("changed\n") + " a.txt");
+    EXPECT_EQ(entries[1], "100644 cc628ccd10742baea8241c5924df992b5c019f71 b.txt");     // still what was staged
+}
+
+TEST_F(AddStageTest, DryRunStagesNothing) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"-n", "a.txt"}), 0);
+    EXPECT_EQ(out, "add 'a.txt'\n");
+    EXPECT_FALSE(std::filesystem::exists(repo.getIndexPath()));
+    EXPECT_FALSE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a"));
+}
+
+TEST_F(AddStageTest, FilesAreNamedFromTheRootWhateverTheCurrentDirectory) {
+    touch("sub/a.txt", "hello\n");
+    touch("top.txt", "world\n");
+    // the user is in sub/ (we are at the root, the prefix says where they were)
+    EXPECT_EQ(add({"a.txt", "../top.txt"}, "sub/"), 0);
+    EXPECT_EQ(staged(), (std::vector<std::string>{
+        "100644 ce013625030ba8dba906f756967f9e9ca394464a sub/a.txt",
+        "100644 cc628ccd10742baea8241c5924df992b5c019f71 top.txt",
+    }));
+}
+
+TEST_F(AddStageTest, AFileBecomesADirectoryAndTheOtherWayRound) {
+    touch("x", "a file\n");
+    EXPECT_EQ(add({"."}), 0);
+    std::filesystem::remove("x");
+    touch("x/inside.txt", "now a directory\n");
+    EXPECT_EQ(add({"."}), 0);
+    ASSERT_EQ(staged().size(), 1u);
+    EXPECT_EQ(staged()[0].substr(48), "x/inside.txt");
+
+    std::filesystem::remove_all("x");
+    touch("x", "a file again\n");
+    EXPECT_EQ(add({"."}), 0);
+    ASSERT_EQ(staged().size(), 1u);
+    EXPECT_EQ(staged()[0].substr(48), "x");
+}
+
+TEST_F(AddStageTest, ACorruptIndexStopsEverything) {
+    touch("a.txt", "hello\n");
+    touch(".git/index", "this is not an index");
+    EXPECT_EQ(add({"a.txt"}), 128);
+    EXPECT_NE(last_err.find("index file corrupt"), std::string::npos);
+    EXPECT_FALSE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a"));
+}
+
+TEST_F(AddStageTest, AFileThatCannotBeReadStopsTheWholeAdd) {
+    if (geteuid() == 0)
+        return;     // root reads everything
+    touch("a.txt", "hello\n");
+    touch("secret.txt", "secret\n");
+    touch("z.txt", "world\n");
+    std::filesystem::permissions("secret.txt", std::filesystem::perms::none);
+
+    EXPECT_EQ(add({"."}), 128);
+    EXPECT_EQ(last_err,
+              "error: open(\"secret.txt\"): Permission denied\n"
+              "error: unable to index file 'secret.txt'\n"
+              "fatal: adding files failed\n");
+    // the files that could be read are not staged either
+    EXPECT_FALSE(std::filesystem::exists(repo.getIndexPath()));
+
+    std::filesystem::permissions("secret.txt", std::filesystem::perms::owner_all);
+    EXPECT_EQ(add({"."}), 0);
+    EXPECT_EQ(staged().size(), 3u);
+}
+
+TEST_F(AddStageTest, AddingTwiceChangesNothing) {
+    touch("a.txt", "hello\n");
+    touch("sub/b.txt", "world\n");
+    EXPECT_EQ(add({"."}), 0);
+    std::vector<std::string> first = staged();
+    std::string index = file_text(repo.getIndexPath());
+    EXPECT_EQ(add({"."}), 0);
+    EXPECT_EQ(staged(), first);
+    EXPECT_EQ(file_text(repo.getIndexPath()), index);
+}
+
+TEST_F(AddStageTest, DryRunListsWhatWouldBeStaged) {
+    touch("old.txt", "1\n");
+    touch("same.txt", "2\n");
+    EXPECT_EQ(add({"."}), 0);
+    touch("old.txt", "changed\n");
+    touch("new.txt", "3\n");
+
+    // the new file and the changed one, not the one that is as it was
+    EXPECT_EQ(add({"-n", "."}), 0);
+    EXPECT_EQ(out, "add 'new.txt'\nadd 'old.txt'\n");
 }
 
 int main(int argc, char **argv) {

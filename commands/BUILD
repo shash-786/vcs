@@ -41,7 +41,10 @@ cc_library (
     deps = [
         ":command_interface",
         ":pathspec",
+        "//cache:cache",
         "//fs:fsmanager",
+        "//hash:hex",
+        "//object_storage:object_store",
         ":worktree"
     ],
     visibility = ["//visibility:public"],
@@ -70,8 +73,11 @@ cc_test(
         ":add",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
+        "//cache:cache",
         "//core/repo:repo",
-        "//fs:fsmanager"
+        "//fs:fsmanager",
+        "//hash:hex",
+        "//object_storage:object_store",
     ],
 )
 
