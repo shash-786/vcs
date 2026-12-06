@@ -144,8 +144,9 @@ TEST_F(AddWorkTreeTest, FilterKeepsTheNamesWhenNothingIsDropped) {
     worktree w = crawl(add);
     ASSERT_EQ(w.files.size(), 3u);
 
-    std::vector<std::string> args = {""}, originals = {"."};
-    EXPECT_EQ(add.filter_work_tree_files(w, args, originals), 0);
+    std::vector<std::string> args = {""};
+    std::vector<bool> seen;
+    add.filter_work_tree_files(w, args, seen);
     ASSERT_EQ(w.files.size(), 3u);
     EXPECT_EQ(w.files[0].name, "a.txt");
     EXPECT_EQ(w.files[1].name, "c.txt");
@@ -158,8 +159,10 @@ TEST_F(AddWorkTreeTest, OverlappingPathspecsKeepEachFileOnce) {
     Command::Add add(manager, repo, "");
     worktree w = crawl(add);
 
-    std::vector<std::string> args = {"", "top.txt"}, originals = {".", "top.txt"};
-    EXPECT_EQ(add.filter_work_tree_files(w, args, originals), 0);
+    std::vector<std::string> args = {"", "top.txt"};
+    std::vector<bool> seen;
+    add.filter_work_tree_files(w, args, seen);
+    EXPECT_TRUE(seen[0] && seen[1]);
     ASSERT_EQ(w.files.size(), 2u);
     EXPECT_EQ(w.files[0].name, "sub/a.txt");
     EXPECT_EQ(w.files[1].name, "top.txt");
@@ -169,8 +172,10 @@ TEST_F(AddWorkTreeTest, FilterDropsWhatNoPathspecNames) {
     touch("a.txt"); touch("b.txt"); touch("c.cc");
     Command::Add add(manager, repo, "");
     worktree w = crawl(add);
-    std::vector<std::string> args = {"b.txt", "*.cc"}, originals = args;
-    EXPECT_EQ(add.filter_work_tree_files(w, args, originals), 0);
+    std::vector<std::string> args = {"b.txt", "*.cc"};
+    std::vector<bool> seen;
+    add.filter_work_tree_files(w, args, seen);
+    EXPECT_TRUE(seen[0] && seen[1]);
     ASSERT_EQ(w.files.size(), 2u);
     EXPECT_EQ(w.files[0].name, "b.txt");
     EXPECT_EQ(w.files[1].name, "c.cc");
@@ -596,6 +601,94 @@ TEST_F(AddStageTest, DryRunListsWhatWouldBeStaged) {
     // the new file and the changed one, not the one that is as it was
     EXPECT_EQ(add({"-n", "."}), 0);
     EXPECT_EQ(out, "add 'new.txt'\nadd 'old.txt'\n");
+}
+
+TEST_F(AddStageTest, ADeletedFileLeavesTheIndex) {
+    touch("a.txt", "hello\n");
+    touch("b.txt", "world\n");
+    EXPECT_EQ(add({"."}), 0);
+
+    std::filesystem::remove("a.txt");
+    EXPECT_EQ(add({"-n", "."}), 0);
+    EXPECT_EQ(out, "remove 'a.txt'\n");
+    EXPECT_EQ(staged().size(), 2u);                 // a dry run changes nothing
+
+    EXPECT_EQ(add({"a.txt"}), 0);                   // the pathspec names a file that is only in the index
+    EXPECT_EQ(staged(), (std::vector<std::string>{"100644 cc628ccd10742baea8241c5924df992b5c019f71 b.txt"}));
+}
+
+TEST_F(AddStageTest, DeletionsAreFoundBelowADirectoryAndByDot) {
+    touch("sub/a.txt", "hello\n");
+    touch("sub/deep/b.txt", "world\n");
+    touch("top.txt", "x\n");
+    EXPECT_EQ(add({"."}), 0);
+
+    std::filesystem::remove_all("sub");
+    EXPECT_EQ(add({"sub"}), 0);                     // a directory that is not there any more is fine
+    EXPECT_EQ(staged().size(), 1u);
+
+    touch("gone/a.txt");
+    EXPECT_EQ(add({"gone"}), 0);
+    std::filesystem::remove_all("gone");
+    EXPECT_EQ(add({"."}), 0);
+    EXPECT_EQ(staged().size(), 1u);
+    EXPECT_EQ(staged()[0].substr(48), "top.txt");
+}
+
+TEST_F(AddStageTest, AGlobAlsoMatchesTheDeletedFiles) {
+    touch("a.c", "1\n");
+    touch("b.c", "2\n");
+    touch("c.h", "3\n");
+    EXPECT_EQ(add({"."}), 0);
+
+    std::filesystem::remove("a.c");
+    std::filesystem::remove("c.h");
+    EXPECT_EQ(add({"*.c"}), 0);
+    std::vector<std::string> entries = staged();
+    ASSERT_EQ(entries.size(), 2u);                  // c.h was not named
+    EXPECT_EQ(entries[0].substr(48), "b.c");
+    EXPECT_EQ(entries[1].substr(48), "c.h");
+}
+
+TEST_F(AddStageTest, PathspecsThatMatchNothingAreStillErrors) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"."}), 0);
+
+    EXPECT_EQ(add({"nope.txt"}), 128);
+    EXPECT_EQ(last_err, "fatal: pathspec 'nope.txt' did not match any files\n");
+    EXPECT_EQ(add({"*.zzz"}), 128);                 // a glob that matches nothing, there is no file to point at
+    EXPECT_EQ(add({"a.txt", "sub/nope"}), 128);
+    EXPECT_EQ(last_err, "fatal: pathspec 'sub/nope' did not match any files\n");
+}
+
+TEST_F(AddStageTest, NothingIsStagedWhenAPathspecIsWrong) {
+    touch("a.txt", "hello\n");
+    EXPECT_EQ(add({"a.txt", "nope.txt"}), 128);
+    EXPECT_FALSE(std::filesystem::exists(repo.getIndexPath()));
+    EXPECT_FALSE(store.has_object("ce013625030ba8dba906f756967f9e9ca394464a"));
+}
+
+TEST_F(AddStageTest, ADirectoryInPlaceOfAFile) {
+    touch("x", "a file\n");
+    EXPECT_EQ(add({"."}), 0);
+    std::filesystem::remove("x");
+    touch("x/inside.txt", "now a directory\n");
+
+    EXPECT_EQ(add({"-n", "."}), 0);
+    EXPECT_EQ(out, "remove 'x'\nadd 'x/inside.txt'\n");
+}
+
+TEST_F(AddStageTest, FromASubdirectoryTheDeletionIsFoundToo) {
+    touch("sub/a.txt", "1\n");
+    touch("top.txt", "2\n");
+    EXPECT_EQ(add({"."}), 0);
+    std::filesystem::remove("sub/a.txt");
+    std::filesystem::remove("top.txt");
+
+    EXPECT_EQ(add({"-n", "."}, "sub/"), 0);
+    EXPECT_EQ(out, "remove 'sub/a.txt'\n");
+    EXPECT_EQ(add({"-n", ".."}, "sub/"), 0);
+    EXPECT_EQ(out, "remove 'sub/a.txt'\nremove 'top.txt'\n");
 }
 
 int main(int argc, char **argv) {

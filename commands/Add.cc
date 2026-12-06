@@ -19,9 +19,9 @@ bool Command::Add::match (const std::string& to_match, const std::string& with, 
     return seen[i] = true ;
 }
 
-int Command::Add::filter_work_tree_files(worktree& w, std::span<const std::string> args, std::span<const std::string> originals)
+void Command::Add::filter_work_tree_files(worktree& w, std::span<const std::string> args, std::vector<bool>& seen)
 {
-    std::vector<bool> seen(args.size(), false) ;
+    seen.assign(args.size(), false) ;
 
     size_t dst = 0 ;
     for (size_t src = 0; src < w.files.size(); src++) {
@@ -40,14 +40,6 @@ int Command::Add::filter_work_tree_files(worktree& w, std::span<const std::strin
         ++dst ;
     }
     w.files.resize(dst) ;
-
-    for (size_t i = 0; i < args.size(); i++) {
-        if (!seen[i]) {
-            std::cerr << "fatal: pathspec '" << originals[i] << "' did not match any files" << std::endl ;
-            return 128 ;
-        }
-    }
-    return 0 ;
 }
 
 bool Command::Add::excluded (const std::string& suspect, worktree& w, bool is_dir) {
@@ -359,7 +351,7 @@ std::string Command::Add::find_common_root(std::span<const std::string> args)
     return first.substr(0, pos + 1) ;
 }
 
-int Command::Add::get_and_filter_work_tree_files(worktree& w, const std::vector<std::string>& args, const std::vector<std::string>& originals)
+void Command::Add::get_and_filter_work_tree_files(worktree& w, const std::vector<std::string>& args, std::vector<bool>& seen)
 {
     std::string common_prefix = find_common_root(args) ;
     std::string base = "" ;
@@ -369,7 +361,7 @@ int Command::Add::get_and_filter_work_tree_files(worktree& w, const std::vector<
     }
 
     read_work_tree(w, path, base) ;
-    return filter_work_tree_files(w, args, originals) ;
+    filter_work_tree_files(w, args, seen) ;
 }
 
 std::string Command::Add::_resolve(std::string& path) {
@@ -442,14 +434,35 @@ int Command::Add::execute(std::vector<std::string> &args) {
     if (!resolve_paths(pathspecs))
         return 128 ;
 
-    auto w = std::make_unique<worktree>() ;
-    w->dr = std::make_unique<directory_ignore_ruleset>() ;
-    if (int rc = get_and_filter_work_tree_files(*w, pathspecs, originals))
-        return rc ;
-
     if (!cache.read_index()) {
         std::cerr << "fatal: index file corrupt" << std::endl ;
         return 128 ;
+    }
+
+    auto w = std::make_unique<worktree>() ;
+    w->dr = std::make_unique<directory_ignore_ruleset>() ;
+    std::vector<bool> seen ;
+    get_and_filter_work_tree_files(*w, pathspecs, seen) ;
+
+    // A file that is in the index and not in the work tree any more was deleted: it leaves the index
+    std::vector<std::string> gone ;
+    for (const cache_entry_ptr& ce : cache.entries()) {
+        bool hit = false ;
+        for (size_t i = 0; i < pathspecs.size(); i++) {
+            if (Pathspec::match(pathspecs[i], ce->name) != Pathspec::Match::None)
+                seen[i] = hit = true ;
+        }
+        struct stat st ;
+        if (hit && (lstat(ce->name, &st) != 0 || S_ISDIR(st.st_mode)))
+            gone.push_back(ce->name) ;
+    }
+
+    // A pathspec has to name something: a file of the work tree, or one of the index. ("." always does)
+    for (size_t i = 0; i < pathspecs.size(); i++) {
+        if (!seen[i] && !pathspecs[i].empty()) {
+            std::cerr << "fatal: pathspec '" << originals[i] << "' did not match any files" << std::endl ;
+            return 128 ;
+        }
     }
 
     // What there is to add: the files that are not in the index yet, and the ones that changed since
@@ -465,6 +478,8 @@ int Command::Add::execute(std::vector<std::string> &args) {
     }
 
     if (dry_run) {
+        for (const std::string& name : gone)
+            std::cout << "remove '" << name << "'" << std::endl ;
         for (const Staged& s : todo)
             std::cout << "add '" << s.name << "'" << std::endl ;
         return 0 ;
@@ -480,7 +495,10 @@ int Command::Add::execute(std::vector<std::string> &args) {
         return 128 ;
     }
 
-    if (!todo.empty() && !cache.write_index()) {
+    for (const std::string& name : gone)
+        cache.remove_entry(name) ;
+
+    if ((!todo.empty() || !gone.empty()) && !cache.write_index()) {
         std::cerr << "fatal: Unable to write new index file" << std::endl ;
         return 128 ;
     }
