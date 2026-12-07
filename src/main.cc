@@ -71,6 +71,7 @@ int main(int argc, char *argv[])
     auto setup = setup_git_dir(_r) ;
     if (setup.err_present())
         return EXIT_FAILURE ;
+    Configuration::LoadRepoConfig(_r.getGitPath()) ;
 
     if (command == "add") {
         c = std::make_unique<Command::Add>(_f, _r, setup.value()) ;
