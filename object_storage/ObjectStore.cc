@@ -154,3 +154,20 @@ Result<ObjectStore::RawObject, errorcode> ObjectStore::read_object(const std::st
         return corrupt() ;
     return object ;
 }
+
+Result<CommitInfo, errorcode> ObjectStore::read_commit(const std::string& id)
+{
+    auto object = read_object(id) ;
+    if (object.err_present())
+        return object.error() ;
+    RawObject raw = object.value() ;
+    if (raw.type != Object::type::OBJECT_COMMIT)
+        return errorcode::InvalidArgument ;
+
+    auto commit = CommitInfo::parse(raw.content) ;
+    if (!commit) {
+        std::cerr << "error: commit " << id << " is corrupt" << std::endl ;
+        return errorcode::ReadError ;
+    }
+    return *commit ;
+}

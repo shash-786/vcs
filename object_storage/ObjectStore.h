@@ -10,6 +10,7 @@
 #include "core/object/GitObject.h"
 #include "core/repo/Repository.h"
 #include "fs/FSManager.h"
+#include "object_storage/CommitInfo.h"
 
 // Loose objects: .git/objects/ce/013625... (the first two hex digits are the directory). The file is the zlib
 // compressed "<type> <size>\0<content>", the same text the id is the SHA-1 of
@@ -40,6 +41,8 @@ class ObjectStore {
     // Load the object `id`. InvalidArgument if it is not an id, NotFound if there is no such object,
     // ReadError if the file is there but is not a proper object
     Result<RawObject, errorcode> read_object(const std::string& id) ;
+    // read_object for a commit. InvalidArgument if the object is something else, ReadError if it is a damaged commit
+    Result<CommitInfo, errorcode> read_commit(const std::string& id) ;
 
     private:
     FS::FSManager& manager ;

@@ -370,6 +370,30 @@ TEST_F(ObjectStoreTest, ReadObjectWithABrokenHeader) {
     }
 }
 
+TEST_F(ObjectStoreTest, ReadACommit) {
+    std::string text = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
+                       "author Ada Lovelace <ada@example.com> 1700000000 +0530\n"
+                       "committer Ada Lovelace <ada@example.com> 1700000000 +0530\n\nfirst commit\n";
+    std::string id = store.write_object(Object::type::OBJECT_COMMIT, bytes(text)).value();
+
+    auto result = store.read_commit(id);
+    ASSERT_TRUE(result.success());
+    CommitInfo commit = result.value();
+    EXPECT_EQ(commit.tree, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    EXPECT_TRUE(commit.parents.empty());
+    EXPECT_EQ(commit.author.name, "Ada Lovelace");
+    EXPECT_EQ(commit.message, "first commit\n");
+}
+
+TEST_F(ObjectStoreTest, ReadCommitErrors) {
+    std::string blob = store.write_object(Object::type::OBJECT_BLOB, bytes("hello\n")).value();
+    EXPECT_EQ(store.read_commit(blob).error(), errorcode::InvalidArgument);          // not a commit
+    EXPECT_EQ(store.read_commit("ce013625030ba8dba906f756967f9e9ca394464b").error(), errorcode::NotFound);
+
+    std::string damaged = store.write_object(Object::type::OBJECT_COMMIT, bytes("no tree line here\n")).value();
+    EXPECT_EQ(store.read_commit(damaged).error(), errorcode::ReadError);
+}
+
 int main(int argc, char *argv[]) {
     ::testing::InitGoogleTest(&argc, argv) ;
     return RUN_ALL_TESTS() ;
