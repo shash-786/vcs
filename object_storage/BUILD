@@ -25,6 +25,19 @@ cc_library (
     visibility = ["//visibility:public"],
 )
 
+cc_library (
+    name = "tree_writer",
+    hdrs = [ "TreeWriter.h" ],
+    srcs = [ "TreeWriter.cc" ],
+    deps = [
+        ":object_store",
+        "//cache:cache",
+        "//common:common",
+        "//hash:hex",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 cc_test (
     name = "object_store_test",
     srcs = [ "ObjectStoreTest.cc" ],
@@ -46,6 +59,20 @@ cc_test (
         ":object_store",
         "//core/repo:repo",
         "//fs:fsmanager",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test (
+    name = "tree_writer_test",
+    srcs = [ "TreeWriterTest.cc" ],
+    deps = [
+        ":tree_writer",
+        "//cache:cache",
+        "//core/repo:repo",
+        "//fs:fsmanager",
+        "//hash:hex",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
