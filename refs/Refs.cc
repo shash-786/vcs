@@ -106,3 +106,39 @@ Result<Refs::Head, errorcode> Refs::read_head()
     }
     return head ;
 }
+
+bool Refs::update_ref(const std::string& ref, const std::string& commit)
+{
+    if (!is_safe(ref) || !Hash::hex_to_raw(commit)) {
+        std::cerr << "error: cannot point '" << ref << "' at '" << commit << "'" << std::endl ;
+        return false ;
+    }
+
+    std::filesystem::path path = repo.getGitPath() / ref ;
+    std::error_code ec ;
+    std::filesystem::create_directories(path.parent_path(), ec) ;
+    if (ec) {
+        std::cerr << "error: unable to create " << path.parent_path().string() << ": " << ec.message() << std::endl ;
+        return false ;
+    }
+    return write_locked(path, lowercase(commit) + "\n") ;
+}
+
+// write to "<path>.lock", then rename it over `path`. A .lock that is there already means someone else is writing
+bool Refs::write_locked(const std::filesystem::path& path, const std::string& text)
+{
+    std::filesystem::path lock = path ;
+    lock += ".lock" ;
+    if (manager.isPresent(lock)) {
+        std::cerr << "fatal: Unable to create '" << lock.string() << "': File exists." << std::endl ;
+        return false ;
+    }
+
+    std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(text.data()), text.size()) ;
+    if (!manager.writeFile(lock.parent_path(), lock.filename().string(), bytes) || !manager.renameFile(lock, path)) {
+        manager.removeFile(lock) ;
+        std::cerr << "error: unable to write " << path.string() << std::endl ;
+        return false ;
+    }
+    return true ;
+}

@@ -10,7 +10,7 @@
 // holding a commit id (.git/packed-refs is read too, where git gc moves them: a file wins)
 class Refs {
     public:
-    Refs(FS::FSManager&, Repo::Repository& repo_) : repo(repo_) {}
+    Refs(FS::FSManager& manager_, Repo::Repository& repo_) : manager(manager_), repo(repo_) {}
 
     // what HEAD says
     struct Head {
@@ -24,6 +24,12 @@ class Refs {
     // is there but does not hold an id
     Result<std::string, errorcode> read_ref(const std::string& ref) ;
 
+    // Make `ref` point at `commit`. false, after saying why, if that did not work
+    bool update_ref(const std::string& ref, const std::string& commit) ;
+
     private:
+    FS::FSManager& manager ;
     Repo::Repository& repo ;
+
+    bool write_locked(const std::filesystem::path& path, const std::string& text) ;
 } ;

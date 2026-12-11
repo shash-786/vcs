@@ -34,6 +34,13 @@ protected:
         std::ofstream(root / path, std::ios::binary) << content;
     }
 
+    std::string read(const std::string& path) {
+        std::ifstream in(root / path, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    }
+
     // anything that is printed on stderr is not what the test is about
     struct Quiet {
         std::ostringstream sink;
@@ -119,6 +126,32 @@ TEST_F(RefsTest, AFileBeatsTheLineInPackedRefs) {
     EXPECT_EQ(refs.read_ref("refs/heads/main").value(), ID_B);
 }
 
+TEST_F(RefsTest, UpdateRefCreatesAndReplaces) {
+    ASSERT_TRUE(refs.update_ref("refs/heads/topic", ID_A));
+    EXPECT_EQ(read(".git/refs/heads/topic"), ID_A + "\n");
+
+    ASSERT_TRUE(refs.update_ref("refs/heads/topic", ID_B));
+    EXPECT_EQ(read(".git/refs/heads/topic"), ID_B + "\n");
+    EXPECT_FALSE(std::filesystem::exists(root / ".git" / "refs" / "heads" / "topic.lock"));
+}
+
+TEST_F(RefsTest, UpdateRefMakesTheDirectories) {
+    ASSERT_TRUE(refs.update_ref("refs/heads/feature/deep/x", ID_A));
+    EXPECT_EQ(read(".git/refs/heads/feature/deep/x"), ID_A + "\n");
+    ASSERT_TRUE(refs.update_ref("refs/tags/v1", ID_A));
+    EXPECT_EQ(read(".git/refs/tags/v1"), ID_A + "\n");
+}
+
+TEST_F(RefsTest, UpdateRefStopsWhenSomeoneElseHoldsTheLock) {
+    Quiet quiet;
+    write(".git/refs/heads/topic", ID_A + "\n");
+    write(".git/refs/heads/topic.lock", "");
+    EXPECT_FALSE(refs.update_ref("refs/heads/topic", ID_B));
+    EXPECT_NE(quiet.sink.str().find("Unable to create"), std::string::npos);
+    EXPECT_EQ(read(".git/refs/heads/topic"), ID_A + "\n");          // untouched
+    EXPECT_TRUE(std::filesystem::exists(root / ".git" / "refs" / "heads" / "topic.lock"));  // and not ours to delete
+}
+
 TEST_F(RefsTest, ErrorsOfReadRef) {
     Quiet quiet;
     EXPECT_EQ(refs.read_ref("refs/heads/nope").error(), errorcode::NotFound);
@@ -137,6 +170,15 @@ TEST_F(RefsTest, PackedRefs) {
     EXPECT_EQ(refs.read_ref("refs/heads/main").value(), ID_A);
     EXPECT_EQ(refs.read_ref("refs/tags/v1").value(), ID_B);
     EXPECT_EQ(refs.read_ref("refs/heads/mai").error(), errorcode::NotFound);        // the start of a name is not a name
+}
+
+TEST_F(RefsTest, UpdateRefRefusesWhatIsNotARefOrNotAnId) {
+    Quiet quiet;
+    EXPECT_FALSE(refs.update_ref("HEAD", ID_A));
+    EXPECT_FALSE(refs.update_ref("main", ID_A));
+    EXPECT_FALSE(refs.update_ref("refs/heads/../x", ID_A));
+    EXPECT_FALSE(refs.update_ref("refs/heads/topic", "not an id"));
+    EXPECT_FALSE(std::filesystem::exists(root / ".git" / "refs" / "heads" / "topic"));
 }
 
 int main(int argc, char *argv[]) {
