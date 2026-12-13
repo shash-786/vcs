@@ -66,6 +66,23 @@ cc_library (
     visibility = ["//visibility:public"],
 )
 
+cc_library (
+    name = "commit",
+    hdrs = ["Commit.h"],
+    srcs = ["Commit.cc"],
+    deps = [
+        ":command_interface",
+        "//cache:cache",
+        "//config:config",
+        "//fs:fsmanager",
+        "//object_storage:commit_info",
+        "//object_storage:object_store",
+        "//object_storage:tree_writer",
+        "//refs:refs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 cc_test(
     name = "add_test",
     srcs = ["AddTest.cc"],
