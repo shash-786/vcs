@@ -123,3 +123,22 @@ cc_test(
         "//hash:sha1",
     ],
 )
+
+cc_test(
+    name = "commit_test",
+    srcs = ["CommitTest.cc"],
+    deps = [
+        ":add",
+        ":commit",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "//cache:cache",
+        "//config:config",
+        "//core/repo:repo",
+        "//fs:fsmanager",
+        "//hash:hex",
+        "//object_storage:commit_info",
+        "//object_storage:object_store",
+        "//refs:refs",
+    ],
+)
