@@ -11,6 +11,7 @@ cc_binary (
     ],
     deps = [
         "//commands:add",
+        "//commands:commit",
         "//commands:init",
         "//commands:rm",
         "//common:common",

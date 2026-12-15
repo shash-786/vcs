@@ -10,6 +10,7 @@
 #include "fs/FSManager.h"
 #include "core/repo/Repository.h"
 #include "commands/Add.h"
+#include "commands/Commit.h"
 #include "commands/Init.h"
 #include "commands/Rm.h"
 
@@ -20,6 +21,7 @@ static const std::vector<std::pair<std::string, std::string>> COMMANDS = {
     {"init", "Create an empty repository"},
     {"add", "Add file contents to the index"},
     {"rm", "Remove files from the working tree and from the index"},
+    {"commit", "Record the changes of the index in a new commit"},
 };
 
 static void print_usage(std::ostream& out)
@@ -77,6 +79,8 @@ int main(int argc, char *argv[])
         c = std::make_unique<Command::Add>(_f, _r, setup.value()) ;
     } else if (command == "rm") {
         c = std::make_unique<Command::Rm>(_f, _r, setup.value()) ;
+    } else if (command == "commit") {
+        c = std::make_unique<Command::Commit>(_f, _r, setup.value()) ;
     }
 
     return c->execute(sub_args) ;
